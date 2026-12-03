@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="声见本地视频项目：预览视频、查看信息并提取音频。">
+  <meta name="description" content="声见本地视频项目：预览视频、提取音频并生成可校对字幕。">
   <title>项目详情 · 声见</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/project.js" defer></script>
@@ -14,7 +14,7 @@
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span>声见</span>
     </a>
-    <span class="phase-badge"><span class="status-dot"></span>第一阶段 · 本地处理</span>
+    <span class="phase-badge"><span class="status-dot"></span>第二阶段 · 语音转写</span>
   </header>
 
   <main class="project-main">
@@ -63,11 +63,29 @@
             <audio id="audio-player" controls preload="metadata">你的浏览器不支持音频播放。</audio>
             <a class="secondary-button" id="audio-download" href="#" download>下载 WAV 音频</a>
           </section>
+
+          <section class="transcribe-card" aria-labelledby="transcribe-title">
+            <h2 id="transcribe-title">语音转写</h2>
+            <p class="task-description">调用华为云 SIS 把音频识别为带时间戳的字幕。</p>
+            <button class="primary-button" id="transcribe-button" type="button">开始转写 <span aria-hidden="true">→</span></button>
+            <p class="message error-message hidden" id="transcribe-error" role="alert"></p>
+            <div class="process-status"><span>识别任务状态</span><strong id="transcribe-status">尚未创建任务</strong></div>
+          </section>
         </aside>
       </div>
+
+      <section class="subtitle-card hidden" id="subtitle-card" aria-labelledby="subtitle-title">
+        <div class="subtitle-heading">
+          <div><p class="eyebrow">SUBTITLES</p><h2 id="subtitle-title">字幕校对</h2></div>
+          <a class="secondary-button" id="srt-download" href="#" download>导出 SRT</a>
+        </div>
+        <p class="task-description">识别结果可能不完全准确。修改文本框后点“保存”，导出的 SRT 会使用最新内容。</p>
+        <p class="message error-message hidden" id="subtitle-error" role="alert"></p>
+        <div class="segment-list" id="segment-list"></div>
+      </section>
     </div>
   </main>
 
-  <footer class="site-footer"><span>声见 · 本地项目工作区</span><span>暂不生成字幕或 AI 识别结果</span></footer>
+  <footer class="site-footer"><span>声见 · 本地项目工作区</span><span>音频提取 · 华为云 SIS 语音转写</span></footer>
 </body>
 </html>

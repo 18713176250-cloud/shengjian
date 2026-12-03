@@ -13,7 +13,7 @@ os.environ["APP_DATABASE_PATH"] = str(TEST_ROOT / "storage" / "test.db")
 
 from fastapi.testclient import TestClient
 
-from app import database, main
+from app import cloud, database, main
 from app.config import AUDIO_DIR, VIDEO_DIR
 from app.media import MediaError, MediaInfo, parse_probe_data
 
@@ -185,6 +185,115 @@ class ApiFlowTests(unittest.TestCase):
         response = self.client.get(f"/api/projects/{uuid.uuid4()}")
         self.assertEqual(response.status_code, 404)
         self.assertIn("未找到该项目", response.json()["detail"])
+
+    def create_audio_ready_project(self):
+        project = database.create_project(
+            "带音频.mp4", f"{uuid.uuid4()}.mp4", 10, 640, 360, 100
+        )
+        audio_filename = f"{uuid.uuid4()}.wav"
+        with wave.open(str(AUDIO_DIR / audio_filename), "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(16000)
+            output.writeframes(b"\x00\x00" * 160)
+        task = database.create_task(project["id"], "extract_audio")
+        database.complete_audio_task(task["id"], project["id"], audio_filename)
+        return database.get_project(project["id"])
+
+    def test_transcribe_requires_audio(self):
+        project = database.create_project(
+            "无音频.mp4", f"{uuid.uuid4()}.mp4", 10, 640, 360, 100
+        )
+        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("先提取音频", response.json()["detail"])
+
+    @patch("app.main.cloud.is_cloud_configured", return_value=False)
+    def test_transcribe_requires_cloud_config(self, _configured_mock):
+        project = self.create_audio_ready_project()
+        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("未配置", response.json()["detail"])
+
+    @patch("app.main.cloud.transcribe_wav")
+    @patch("app.main.cloud.is_cloud_configured", return_value=True)
+    def test_transcribe_creates_segments_edits_and_exports_srt(
+        self, _configured_mock, transcribe_mock
+    ):
+        transcribe_mock.return_value = [
+            {"start_ms": 0, "end_ms": 1500, "text": "你好"},
+            {"start_ms": 1500, "end_ms": 3000, "text": "世界"},
+        ]
+        project = self.create_audio_ready_project()
+
+        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        self.assertEqual(response.status_code, 202, response.text)
+
+        detail = self.client.get(f"/api/projects/{project['id']}").json()
+        self.assertEqual(detail["status"], "transcribed")
+        self.assertEqual(detail["segment_count"], 2)
+        self.assertTrue(detail["has_segments"])
+        self.assertEqual(detail["latest_transcription_task"]["status"], "succeeded")
+
+        segments = self.client.get(
+            f"/api/projects/{project['id']}/segments"
+        ).json()["items"]
+        self.assertEqual([item["text"] for item in segments], ["你好", "世界"])
+
+        srt = self.client.get(f"/api/projects/{project['id']}/subtitles.srt")
+        self.assertEqual(srt.status_code, 200)
+        self.assertIn("00:00:00,000 --> 00:00:01,500", srt.text)
+        self.assertIn("你好", srt.text)
+
+        segment_id = segments[0]["id"]
+        edited = self.client.patch(
+            f"/api/projects/{project['id']}/segments/{segment_id}",
+            json={"text": "你好呀"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["text"], "你好呀")
+        self.assertIn(
+            "你好呀",
+            self.client.get(f"/api/projects/{project['id']}/subtitles.srt").text,
+        )
+
+        invalid = self.client.patch(
+            f"/api/projects/{project['id']}/segments/{segment_id}",
+            json={"text": "   "},
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("不能为空", invalid.json()["detail"])
+
+    @patch(
+        "app.main.cloud.transcribe_wav",
+        side_effect=cloud.CloudError("SIS 识别失败", 502),
+    )
+    @patch("app.main.cloud.is_cloud_configured", return_value=True)
+    def test_transcribe_failure_keeps_audio_and_records_error(
+        self, _configured_mock, _transcribe_mock
+    ):
+        project = self.create_audio_ready_project()
+        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        self.assertEqual(response.status_code, 202)
+
+        detail = self.client.get(f"/api/projects/{project['id']}").json()
+        self.assertEqual(detail["status"], "audio_ready")
+        self.assertTrue(detail["has_audio"])
+        self.assertEqual(detail["latest_transcription_task"]["status"], "failed")
+        self.assertIn("识别失败", detail["latest_transcription_task"]["error_message"])
+
+    def test_restart_marks_unfinished_transcription_and_restores_audio(self):
+        project = self.create_audio_ready_project()
+        task = database.create_task(project["id"], "transcribe")
+        database.set_project_transcribing(project["id"])
+        database.set_task_running(task["id"])
+
+        with TestClient(main.app):
+            detail = self.client.get(f"/api/projects/{project['id']}").json()
+            self.assertEqual(detail["status"], "audio_ready")
+            self.assertTrue(detail["has_audio"])
+            self.assertEqual(detail["latest_transcription_task"]["status"], "failed")
+            self.assertIn("转写", detail["latest_transcription_task"]["error_message"])
 
 
 if __name__ == "__main__":

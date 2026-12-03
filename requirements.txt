@@ -3,3 +3,6 @@ uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 python-dotenv==1.0.1
 httpx==0.28.1
+huaweicloudsdkcore==3.1.224
+huaweicloudsdksis==3.1.224
+esdk-obs-python==3.26.6

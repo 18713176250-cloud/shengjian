@@ -60,6 +60,21 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_tasks_project_created
             ON tasks(project_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS segments (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_segments_project_seq
+            ON segments(project_id, seq);
             """
         )
 
@@ -217,14 +232,136 @@ def fail_task(task_id: str, project_id: str, message: str) -> None:
         )
 
 
+def set_project_transcribing(project_id: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE projects
+            SET status = 'transcribing', error_message = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            (utc_now(), project_id),
+        )
+
+
+def complete_transcription(task_id: str, project_id: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'succeeded', finished_at = ?, error_message = NULL
+            WHERE id = ?
+            """,
+            (timestamp, task_id),
+        )
+        connection.execute(
+            """
+            UPDATE projects
+            SET status = 'transcribed', error_message = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            (timestamp, project_id),
+        )
+
+
+def fail_transcription(task_id: str, project_id: str, message: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'failed', error_message = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (message, timestamp, task_id),
+        )
+        connection.execute(
+            """
+            UPDATE projects
+            SET status = 'audio_ready', error_message = NULL, updated_at = ?
+            WHERE id = ?
+            """,
+            (timestamp, project_id),
+        )
+
+
+def replace_segments(project_id: str, segments: list[dict[str, Any]]) -> int:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute("DELETE FROM segments WHERE project_id = ?", (project_id,))
+        for index, segment in enumerate(segments):
+            connection.execute(
+                """
+                INSERT INTO segments (
+                    id, project_id, seq, start_ms, end_ms, text, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    project_id,
+                    index,
+                    int(segment["start_ms"]),
+                    int(segment["end_ms"]),
+                    str(segment["text"]),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+    return len(segments)
+
+
+def list_segments(project_id: str) -> list[dict[str, Any]]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM segments WHERE project_id = ? ORDER BY seq",
+            (project_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_segment(project_id: str, segment_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM segments WHERE project_id = ? AND id = ?",
+            (project_id, segment_id),
+        ).fetchone()
+    return row_to_dict(row)
+
+
+def update_segment(
+    project_id: str,
+    segment_id: str,
+    text: str,
+    start_ms: int,
+    end_ms: int,
+) -> dict[str, Any] | None:
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE segments
+            SET text = ?, start_ms = ?, end_ms = ?, updated_at = ?
+            WHERE project_id = ? AND id = ?
+            """,
+            (text, start_ms, end_ms, utc_now(), project_id, segment_id),
+        )
+    return get_segment(project_id, segment_id)
+
+
 def recover_interrupted_tasks() -> int:
     timestamp = utc_now()
-    message = "服务重启导致提取任务中断，请重新提取音频。"
+    extract_message = "服务重启导致提取任务中断，请重新提取音频。"
+    transcribe_message = "服务重启导致转写任务中断，请重新转写。"
     with connect() as connection:
         interrupted = connection.execute(
-            "SELECT id, project_id FROM tasks WHERE status IN ('queued', 'running')"
+            "SELECT id, project_id, task_type FROM tasks WHERE status IN ('queued', 'running')"
         ).fetchall()
         for task in interrupted:
+            message = (
+                transcribe_message
+                if task["task_type"] == "transcribe"
+                else extract_message
+            )
             connection.execute(
                 """
                 UPDATE tasks
@@ -233,12 +370,22 @@ def recover_interrupted_tasks() -> int:
                 """,
                 (message, timestamp, task["id"]),
             )
-            connection.execute(
-                """
-                UPDATE projects
-                SET status = 'failed', error_message = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (message, timestamp, task["project_id"]),
-            )
+            if task["task_type"] == "transcribe":
+                connection.execute(
+                    """
+                    UPDATE projects
+                    SET status = 'audio_ready', error_message = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (timestamp, task["project_id"]),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE projects
+                    SET status = 'failed', error_message = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (message, timestamp, task["project_id"]),
+                )
     return len(interrupted)

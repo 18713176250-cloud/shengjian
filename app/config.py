@@ -26,5 +26,15 @@ FFPROBE_PATH = os.getenv("FFPROBE_PATH", "ffprobe")
 APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
 
+HUAWEI_AK = os.getenv("HUAWEI_AK", "")
+HUAWEI_SK = os.getenv("HUAWEI_SK", "")
+HUAWEI_PROJECT_ID = os.getenv("HUAWEI_PROJECT_ID", "")
+HUAWEI_REGION = os.getenv("HUAWEI_REGION", "cn-north-4")
+OBS_BUCKET = os.getenv("OBS_BUCKET", "")
+OBS_ENDPOINT = os.getenv("OBS_ENDPOINT", "obs.cn-north-4.myhuaweicloud.com")
+SIS_MODEL = os.getenv("SIS_MODEL", "chinese_16k_media")
+SIS_TIMEOUT_SECONDS = int(os.getenv("SIS_TIMEOUT_SECONDS", "180"))
+SIS_POLL_INTERVAL_SECONDS = float(os.getenv("SIS_POLL_INTERVAL_SECONDS", "3"))
+
 for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, DATABASE_PATH.parent):
     directory.mkdir(parents=True, exist_ok=True)

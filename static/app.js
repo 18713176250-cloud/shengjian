@@ -22,6 +22,8 @@ const statusLabels = {
   ready: "待提取",
   extracting: "提取中",
   audio_ready: "音频已就绪",
+  transcribing: "转写中",
+  transcribed: "字幕已生成",
   failed: "处理失败"
 };
 

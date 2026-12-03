@@ -6,10 +6,11 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from app import database
+from app import cloud, database
 from app.config import (
     APP_HOST,
     APP_PORT,
@@ -28,14 +29,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 extraction_lock = None
+transcription_lock = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global extraction_lock
+    global extraction_lock, transcription_lock
     import asyncio
 
     extraction_lock = asyncio.Lock()
+    transcription_lock = asyncio.Lock()
     database.init_db()
     interrupted = database.recover_interrupted_tasks()
     if interrupted:
@@ -74,6 +77,14 @@ def serialize_project(project: dict) -> dict:
     result["latest_audio_task"] = database.get_latest_task(
         result["id"], "extract_audio"
     )
+    segments = database.list_segments(result["id"])
+    result["segment_count"] = len(segments)
+    result["has_segments"] = len(segments) > 0
+    result["latest_transcription_task"] = database.get_latest_task(
+        result["id"], "transcribe"
+    )
+    result["subtitles_url"] = f"/api/projects/{result['id']}/subtitles.srt"
+    result["cloud_configured"] = cloud.is_cloud_configured()
     return result
 
 
@@ -110,6 +121,37 @@ async def run_audio_extraction(task_id: str, project_id: str) -> None:
     except Exception:
         logger.exception("音频任务出现未预期错误：%s", task_id)
         database.fail_task(task_id, project_id, "音频提取失败，请稍后重试。")
+
+
+class SegmentUpdate(BaseModel):
+    text: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+
+
+def run_transcription(task_id: str, project_id: str) -> None:
+    project = database.get_project(project_id)
+    if project is None:
+        logger.error("转写任务找不到项目：%s", project_id)
+        return
+    audio_filename = project.get("audio_filename")
+    if not audio_filename:
+        database.fail_transcription(task_id, project_id, "音频尚未提取，请先提取音频。")
+        return
+    audio_path = AUDIO_DIR / audio_filename
+    database.set_task_running(task_id)
+    logger.info("转写任务开始运行：%s", task_id)
+    try:
+        segments = cloud.transcribe_wav(audio_path, project_id)
+        database.replace_segments(project_id, segments)
+        database.complete_transcription(task_id, project_id)
+        logger.info("转写任务成功：%s，共 %s 段", task_id, len(segments))
+    except cloud.CloudError as error:
+        logger.error("转写任务失败：%s，%s", task_id, error.message)
+        database.fail_transcription(task_id, project_id, error.message)
+    except Exception:
+        logger.exception("转写任务出现未预期错误：%s", task_id)
+        database.fail_transcription(task_id, project_id, "语音转写失败，请稍后重试。")
 
 
 @app.get("/api/health")
@@ -216,6 +258,78 @@ def download_project_audio(project_id: str) -> FileResponse:
         audio_path,
         media_type="audio/wav",
         filename=f"shengjian-{project_id[:8]}.wav",
+    )
+
+
+@app.post("/api/projects/{project_id}/transcribe", status_code=202)
+async def request_transcription(project_id: str, background_tasks: BackgroundTasks) -> dict:
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        raise HTTPException(status_code=409, detail="请先提取音频，再进行语音转写。")
+    if not cloud.is_cloud_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="华为云 SIS/OBS 未配置，请检查 .env 中的 AK、SK、项目 ID 和桶名。",
+        )
+    async with transcription_lock:
+        latest_task = database.get_latest_task(project_id, "transcribe")
+        if latest_task and latest_task["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="转写任务正在进行，请稍候。")
+        task = database.create_task(project_id, "transcribe")
+        database.set_project_transcribing(project_id)
+    background_tasks.add_task(run_transcription, task["id"], project_id)
+    logger.info("转写任务已排队：%s", task["id"])
+    return serialize_project(get_project_or_404(project_id))
+
+
+@app.get("/api/projects/{project_id}/segments")
+def project_segments(project_id: str) -> dict:
+    get_project_or_404(project_id)
+    return {"items": database.list_segments(project_id)}
+
+
+@app.patch("/api/projects/{project_id}/segments/{segment_id}")
+def update_project_segment(project_id: str, segment_id: str, payload: SegmentUpdate) -> dict:
+    get_project_or_404(project_id)
+    segment = database.get_segment(project_id, segment_id)
+    if segment is None:
+        raise HTTPException(status_code=404, detail="未找到该字幕片段。")
+    text = (payload.text if payload.text is not None else segment["text"]).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="字幕文本不能为空。")
+    start_ms = payload.start_ms if payload.start_ms is not None else segment["start_ms"]
+    end_ms = payload.end_ms if payload.end_ms is not None else segment["end_ms"]
+    if start_ms < 0 or end_ms <= start_ms:
+        raise HTTPException(status_code=400, detail="时间范围无效，结束时间必须大于开始时间。")
+    return database.update_segment(project_id, segment_id, text, start_ms, end_ms)
+
+
+def format_srt_timestamp(milliseconds: int) -> str:
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    seconds, millis = divmod(remainder, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+@app.get("/api/projects/{project_id}/subtitles.srt")
+def download_project_subtitles(project_id: str) -> Response:
+    get_project_or_404(project_id)
+    segments = database.list_segments(project_id)
+    if not segments:
+        raise HTTPException(status_code=404, detail="还没有字幕，请先进行语音转写。")
+    blocks = []
+    for index, segment in enumerate(segments, start=1):
+        blocks.append(
+            f"{index}\n{format_srt_timestamp(segment['start_ms'])} --> "
+            f"{format_srt_timestamp(segment['end_ms'])}\n{segment['text']}\n"
+        )
+    return Response(
+        content="\n".join(blocks),
+        media_type="application/x-subrip",
+        headers={
+            "Content-Disposition": f'attachment; filename="shengjian-{project_id[:8]}.srt"'
+        },
     )
 
 
