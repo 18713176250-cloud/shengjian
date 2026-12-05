@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import audio_events, cloud, database, transcript
+from app import audio_events, cloud, database, singing, transcript
 from app.config import (
     APP_HOST,
     APP_PORT,
@@ -221,6 +221,10 @@ def run_transcription(task_id: str, project_id: str) -> None:
                 events = []
         segments = cloud.transcribe_wav(audio_path, project_id)
         segments = transcript.refine_segments(segments, events)
+        try:
+            segments = singing.enrich_segments(audio_path, segments, events)
+        except Exception:
+            logger.warning("歌声歌词识别整体失败，保留原字幕", exc_info=True)
         database.replace_segments(project_id, segments)
         invalidate_rendered_video(project_id)
         database.complete_transcription(task_id, project_id)

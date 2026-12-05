@@ -97,6 +97,16 @@ TRANSCRIPT_CORRECTIONS = {
     for key, value in parse_json_env("TRANSCRIPT_CORRECTIONS").items()
 }
 
+# 唱歌段"去伴奏 + 歌声识别"（可选能力，需安装 demucs 与 faster-whisper）
+SINGING_LYRICS_ENABLED = env_value(
+    "SINGING_LYRICS_ENABLED", default="1"
+).strip().lower() not in {"0", "false", "no", "off"}
+SINGING_DEMUCS_MODEL = env_value("SINGING_DEMUCS_MODEL", default="htdemucs")
+SINGING_WHISPER_MODEL = env_value("SINGING_WHISPER_MODEL", default="small")
+SINGING_WHISPER_LANGUAGE = env_value("SINGING_WHISPER_LANGUAGE", default="zh")
+SINGING_MIN_OVERLAP_MS = int(env_value("SINGING_MIN_OVERLAP_MS", default="200"))
+SINGING_FALLBACK_TEXT = env_value("SINGING_FALLBACK_TEXT", default="[♪ 歌声 ♪]")
+
 for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, RENDER_DIR, MODEL_DIR, DATABASE_PATH.parent):
     directory.mkdir(parents=True, exist_ok=True)
 

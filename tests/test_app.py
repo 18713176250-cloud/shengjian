@@ -325,7 +325,10 @@ class ApiFlowTests(unittest.TestCase):
         detected = [
             {"start_ms": 0, "end_ms": 2000, "label": "唱歌", "kind": "singing", "score": 0.8}
         ]
-        with patch("app.main.audio_events.detect_events", return_value=detected):
+        with patch("app.main.audio_events.detect_events", return_value=detected), patch(
+            "app.main.singing.enrich_segments",
+            side_effect=lambda audio, segments, events: segments,
+        ):
             response = self.client.post(f"/api/projects/{project['id']}/transcribe")
         self.assertEqual(response.status_code, 202, response.text)
 

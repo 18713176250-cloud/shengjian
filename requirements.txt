@@ -9,3 +9,7 @@ esdk-obs-python==3.26.6
 numpy>=1.26,<3
 tensorflow==2.21.0
 tensorflow-hub==0.16.1
+
+# 可选：唱歌段“去伴奏 + 歌声识别”（SINGING_LYRICS_ENABLED=1 时启用）
+# 依赖体积较大，且首次运行会联网下载模型，按需安装：
+#   pip install demucs faster-whisper
