@@ -128,7 +128,10 @@ progress::-moz-progress-bar { background: var(--blue); }
 .project-title-row h1 { max-width: 750px; margin: 0; overflow-wrap: anywhere; font-size: clamp(24px, 3vw, 34px); line-height: 1.35; letter-spacing: -.04em; }
 .project-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .75fr); gap: 24px; align-items: start; }
 .video-panel { padding: 13px; background: #111722; border-radius: 18px; box-shadow: var(--shadow); }
+.video-stage { position: relative; }
 .video-panel video { display: block; width: 100%; max-height: 520px; aspect-ratio: 16 / 9; border-radius: 11px; background: #05070a; }
+.live-caption { position: absolute; left: 50%; bottom: 52px; max-width: 92%; padding: 8px 14px; border-radius: 8px; background: rgba(5, 7, 10, .8); color: #fff; font-size: clamp(14px, 1.8vw, 20px); line-height: 1.5; text-align: center; text-shadow: 0 1px 2px rgba(0, 0, 0, .85); white-space: pre-wrap; transform: translateX(-50%); pointer-events: none; }
+.live-caption.hidden { display: none; }
 .video-caption { display: flex; justify-content: space-between; padding: 13px 6px 2px; color: #aab4c4; font-size: 11px; }
 .side-stack { display: grid; gap: 18px; }
 .info-card, .process-card, .audio-card, .transcribe-card, .subtitle-card { padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
@@ -147,10 +150,31 @@ progress::-moz-progress-bar { background: var(--blue); }
 .secondary-button { min-height: 40px; padding: 0 15px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line); border-radius: 9px; color: #344054; background: white; font-size: 12px; font-weight: 700; }
 .secondary-button:hover { border-color: #aebbd0; background: #fafbfc; }
 .audio-card .secondary-button { width: 100%; }
+.events-card { padding: 22px; border: 1px solid #eadfce; border-radius: 16px; background: linear-gradient(145deg, #fff, #fdf9f3); }
+.events-card h2 { margin: 0 0 18px; font-size: 15px; }
+.events-card .secondary-button { width: 100%; }
+.event-list { display: grid; gap: 6px; max-height: 280px; margin-top: 14px; overflow-y: auto; }
+.event-item { display: grid; grid-template-columns: 66px minmax(0, 1fr) 38px; gap: 8px; align-items: center; padding: 7px 8px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background .15s, border-color .15s; }
+.event-item:hover, .event-item:focus-visible { border-color: #e4d7c2; background: #fffaf1; }
+.event-time { color: var(--muted); font: 10px Consolas, monospace; white-space: nowrap; }
+.event-badge { width: fit-content; max-width: 100%; padding: 4px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; font-size: 11px; font-weight: 700; }
+.event-badge.sound { color: #0b5c8a; background: #eaf6fd; }
+.event-badge.speech { color: #455168; background: #eef1f5; }
+.event-badge.singing { color: #7a3fb0; background: #f3ebfd; }
+.event-badge.music { color: var(--amber); background: var(--amber-soft); }
+.event-score { color: #8b95a5; font: 10px Consolas, monospace; text-align: right; }
+.event-empty { margin: 0; padding: 10px 4px; color: var(--muted); font-size: 12px; }
+.segment-row.singing { border-color: #d9c2f0; background: #fcf8ff; }
+.segment-row.singing .segment-time { color: #7a3fb0; }
 .transcribe-card { border-color: #d7e2f7; background: linear-gradient(145deg, #fff, #f5f8ff); }
 .transcribe-card .primary-button { width: 100%; }
 .subtitle-card { margin-top: 24px; }
 .subtitle-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 6px; }
+.subtitle-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.subtitle-actions .primary-button { min-height: 40px; padding: 0 15px; font-size: 12px; }
+.event-row { border-color: #f0e2c9; background: #fffdf8; }
+.event-row .segment-time { color: var(--amber); }
+.event-row .event-badge { margin-top: 9px; }
 .subtitle-heading h2 { margin: 0; }
 .subtitle-heading .eyebrow { margin-bottom: 6px; }
 .segment-list { display: grid; gap: 10px; margin-top: 16px; }
@@ -189,6 +213,7 @@ progress::-moz-progress-bar { background: var(--blue); }
   .audio-card { grid-column: auto; }
   .video-caption { gap: 12px; flex-direction: column; }
   .subtitle-heading { align-items: flex-start; flex-direction: column; }
+  .subtitle-actions { width: 100%; justify-content: flex-start; }
   .segment-row { grid-template-columns: 1fr; }
   .segment-time { padding-top: 0; }
 }

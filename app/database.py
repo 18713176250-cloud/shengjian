@@ -75,8 +75,29 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_segments_project_seq
             ON segments(project_id, seq);
+
+            CREATE TABLE IF NOT EXISTS audio_events (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                score REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audio_events_project_seq
+            ON audio_events(project_id, seq);
             """
         )
+        event_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(audio_events)")
+        }
+        if "text" not in event_columns:
+            connection.execute("ALTER TABLE audio_events ADD COLUMN text TEXT")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -320,6 +341,132 @@ def list_segments(project_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def replace_events(project_id: str, events: list[dict[str, Any]]) -> int:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM audio_events WHERE project_id = ?", (project_id,)
+        )
+        for index, event in enumerate(events):
+            connection.execute(
+                """
+                INSERT INTO audio_events (
+                    id, project_id, seq, start_ms, end_ms, label, kind, score, created_at, text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    project_id,
+                    index,
+                    int(event["start_ms"]),
+                    int(event["end_ms"]),
+                    str(event["label"]),
+                    str(event["kind"]),
+                    float(event["score"]),
+                    timestamp,
+                    event.get("text"),
+                ),
+            )
+    return len(events)
+
+
+def list_events(project_id: str) -> list[dict[str, Any]]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM audio_events WHERE project_id = ? ORDER BY seq",
+            (project_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def complete_event_task(task_id: str, project_id: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'succeeded', finished_at = ?, error_message = NULL
+            WHERE id = ?
+            """,
+            (timestamp, task_id),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (timestamp, project_id),
+        )
+
+
+def fail_event_task(task_id: str, project_id: str, message: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'failed', error_message = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (message, timestamp, task_id),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (timestamp, project_id),
+        )
+
+
+def get_event(project_id: str, event_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM audio_events WHERE project_id = ? AND id = ?",
+            (project_id, event_id),
+        ).fetchone()
+    return row_to_dict(row)
+
+
+def update_event_text(
+    project_id: str, event_id: str, text: str
+) -> dict[str, Any] | None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE audio_events SET text = ? WHERE project_id = ? AND id = ?",
+            (text, project_id, event_id),
+        )
+    return get_event(project_id, event_id)
+
+
+def complete_render_task(task_id: str, project_id: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'succeeded', finished_at = ?, error_message = NULL
+            WHERE id = ?
+            """,
+            (timestamp, task_id),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (timestamp, project_id),
+        )
+
+
+def fail_render_task(task_id: str, project_id: str, message: str) -> None:
+    timestamp = utc_now()
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET status = 'failed', error_message = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (message, timestamp, task_id),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (timestamp, project_id),
+        )
+
+
 def get_segment(project_id: str, segment_id: str) -> dict[str, Any] | None:
     with connect() as connection:
         row = connection.execute(
@@ -350,18 +497,19 @@ def update_segment(
 
 def recover_interrupted_tasks() -> int:
     timestamp = utc_now()
-    extract_message = "服务重启导致提取任务中断，请重新提取音频。"
-    transcribe_message = "服务重启导致转写任务中断，请重新转写。"
+    messages = {
+        "extract_audio": "服务重启导致提取任务中断，请重新提取音频。",
+        "transcribe": "服务重启导致转写任务中断，请重新转写。",
+        "detect_events": "服务重启导致声音事件识别任务中断，请重新识别。",
+        "render_video": "服务重启导致字幕视频导出中断，请重新导出。",
+    }
     with connect() as connection:
         interrupted = connection.execute(
             "SELECT id, project_id, task_type FROM tasks WHERE status IN ('queued', 'running')"
         ).fetchall()
         for task in interrupted:
-            message = (
-                transcribe_message
-                if task["task_type"] == "transcribe"
-                else extract_message
-            )
+            task_type = task["task_type"]
+            message = messages.get(task_type, "服务重启导致任务中断，请重新执行。")
             connection.execute(
                 """
                 UPDATE tasks
@@ -370,7 +518,7 @@ def recover_interrupted_tasks() -> int:
                 """,
                 (message, timestamp, task["id"]),
             )
-            if task["task_type"] == "transcribe":
+            if task_type == "transcribe":
                 connection.execute(
                     """
                     UPDATE projects
@@ -379,7 +527,7 @@ def recover_interrupted_tasks() -> int:
                     """,
                     (timestamp, task["project_id"]),
                 )
-            else:
+            elif task_type == "extract_audio":
                 connection.execute(
                     """
                     UPDATE projects

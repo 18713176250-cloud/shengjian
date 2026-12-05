@@ -1,5 +1,6 @@
 import logging
 import shutil
+import subprocess
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,7 +11,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import cloud, database
+from app import audio_events, cloud, database, transcript
 from app.config import (
     APP_HOST,
     APP_PORT,
@@ -18,8 +19,10 @@ from app.config import (
     FFMPEG_PATH,
     FFPROBE_PATH,
     MAX_FILE_BYTES,
+    RENDER_DIR,
     STATIC_DIR,
     VIDEO_DIR,
+    resolve_yamnet_model_dir,
 )
 from app.media import MediaError, extract_audio, probe_media
 
@@ -30,15 +33,19 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 extraction_lock = None
 transcription_lock = None
+event_detection_lock = None
+render_lock = None
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global extraction_lock, transcription_lock
+    global extraction_lock, transcription_lock, event_detection_lock, render_lock
     import asyncio
 
     extraction_lock = asyncio.Lock()
     transcription_lock = asyncio.Lock()
+    event_detection_lock = asyncio.Lock()
+    render_lock = asyncio.Lock()
     database.init_db()
     interrupted = database.recover_interrupted_tasks()
     if interrupted:
@@ -60,6 +67,15 @@ def get_project_or_404(project_id: str) -> dict:
     if project is None:
         raise HTTPException(status_code=404, detail="未找到该项目，它可能已被移除。")
     return project
+
+
+def invalidate_rendered_video(project_id: str) -> None:
+    path = RENDER_DIR / f"{project_id}.mp4"
+    if path.exists():
+        try:
+            path.unlink()
+        except OSError:
+            logger.warning("无法删除过期字幕视频：%s", path)
 
 
 def serialize_project(project: dict) -> dict:
@@ -84,6 +100,26 @@ def serialize_project(project: dict) -> dict:
         result["id"], "transcribe"
     )
     result["subtitles_url"] = f"/api/projects/{result['id']}/subtitles.srt"
+    result["events_url"] = f"/api/projects/{result['id']}/events"
+    result["latest_event_task"] = database.get_latest_task(
+        result["id"], "detect_events"
+    )
+    events = database.list_events(result["id"])
+    result["event_count"] = len(events)
+    result["has_events"] = len(events) > 0
+    subtitle_items = transcript.build_subtitle_items(segments, events)
+    result["subtitle_item_count"] = len(subtitle_items)
+    result["has_subtitle_items"] = len(subtitle_items) > 0
+    render_path = RENDER_DIR / f"{result['id']}.mp4"
+    result["render_available"] = render_path.is_file()
+    result["rendered_video_url"] = (
+        f"/api/projects/{result['id']}/video-with-subtitles"
+        if result["render_available"]
+        else None
+    )
+    result["latest_render_task"] = database.get_latest_task(
+        result["id"], "render_video"
+    )
     result["cloud_configured"] = cloud.is_cloud_configured()
     return result
 
@@ -114,6 +150,9 @@ async def run_audio_extraction(task_id: str, project_id: str) -> None:
             VIDEO_DIR / project["video_filename"], AUDIO_DIR / audio_filename
         )
         database.complete_audio_task(task_id, project_id, audio_filename)
+        database.replace_segments(project_id, [])
+        database.replace_events(project_id, [])
+        invalidate_rendered_video(project_id)
         logger.info("音频任务成功：%s", task_id)
     except MediaError as error:
         logger.error("音频任务失败：%s，%s", task_id, error.message)
@@ -129,6 +168,35 @@ class SegmentUpdate(BaseModel):
     end_ms: int | None = None
 
 
+class EventUpdate(BaseModel):
+    text: str | None = None
+
+
+def run_event_detection(task_id: str, project_id: str) -> None:
+    project = database.get_project(project_id)
+    if project is None:
+        logger.error("声音事件任务找不到项目：%s", project_id)
+        return
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        database.fail_event_task(task_id, project_id, "音频尚未提取，请先提取音频。")
+        return
+    database.set_task_running(task_id)
+    logger.info("声音事件任务开始运行：%s", task_id)
+    try:
+        events = audio_events.detect_events(AUDIO_DIR / audio_filename)
+        database.replace_events(project_id, events)
+        invalidate_rendered_video(project_id)
+        database.complete_event_task(task_id, project_id)
+        logger.info("声音事件任务成功：%s，共 %s 条", task_id, len(events))
+    except audio_events.EventDetectionError as error:
+        logger.error("声音事件任务失败：%s，%s", task_id, error.message)
+        database.fail_event_task(task_id, project_id, error.message)
+    except Exception:
+        logger.exception("声音事件任务出现未预期错误：%s", task_id)
+        database.fail_event_task(task_id, project_id, "声音事件识别失败，请稍后重试。")
+
+
 def run_transcription(task_id: str, project_id: str) -> None:
     project = database.get_project(project_id)
     if project is None:
@@ -142,8 +210,19 @@ def run_transcription(task_id: str, project_id: str) -> None:
     database.set_task_running(task_id)
     logger.info("转写任务开始运行：%s", task_id)
     try:
+        events = database.list_events(project_id)
+        if not events:
+            try:
+                events = audio_events.detect_events(audio_path)
+                database.replace_events(project_id, events)
+                logger.info("转写前声音事件识别完成：%s 条", len(events))
+            except audio_events.EventDetectionError as error:
+                logger.warning("转写前声音事件识别失败，继续转写：%s", error.message)
+                events = []
         segments = cloud.transcribe_wav(audio_path, project_id)
+        segments = transcript.refine_segments(segments, events)
         database.replace_segments(project_id, segments)
+        invalidate_rendered_video(project_id)
         database.complete_transcription(task_id, project_id)
         logger.info("转写任务成功：%s，共 %s 段", task_id, len(segments))
     except cloud.CloudError as error:
@@ -154,12 +233,81 @@ def run_transcription(task_id: str, project_id: str) -> None:
         database.fail_transcription(task_id, project_id, "语音转写失败，请稍后重试。")
 
 
+def run_render_video(task_id: str, project_id: str) -> None:
+    project = database.get_project(project_id)
+    if project is None:
+        logger.error("字幕视频任务找不到项目：%s", project_id)
+        return
+    segments = database.list_segments(project_id)
+    events = database.list_events(project_id)
+    cues = transcript.build_export_cues(segments, events)
+    if not cues:
+        database.fail_render_task(task_id, project_id, "还没有可导出的字幕或声音事件。")
+        return
+    video_path = VIDEO_DIR / project["video_filename"]
+    if not video_path.is_file():
+        database.fail_render_task(task_id, project_id, "原视频文件不存在，无法导出。")
+        return
+
+    database.set_task_running(task_id)
+    output_path = RENDER_DIR / f"{project_id}.mp4"
+    ass_path = RENDER_DIR / f"{task_id}.ass"
+    logger.info("字幕视频任务开始运行：%s", task_id)
+    try:
+        ass_path.write_text(transcript.cues_to_ass(cues), encoding="utf-8")
+        command = [
+            FFMPEG_PATH,
+            "-y",
+            "-i",
+            str(video_path),
+            "-vf",
+            f"subtitles={ass_path.name}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+        result = subprocess.run(
+            command,
+            cwd=str(RENDER_DIR),
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip()[-800:] or "FFmpeg 字幕烧录失败")
+        database.complete_render_task(task_id, project_id)
+        logger.info("字幕视频任务成功：%s", task_id)
+    except Exception:
+        logger.exception("字幕视频任务失败：%s", task_id)
+        database.fail_render_task(task_id, project_id, "字幕视频导出失败，请稍后重试。")
+        if output_path.exists():
+            try:
+                output_path.unlink()
+            except OSError:
+                pass
+    finally:
+        ass_path.unlink(missing_ok=True)
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {
         "status": "ok",
         "ffmpeg_available": find_executable(FFMPEG_PATH),
         "ffprobe_available": find_executable(FFPROBE_PATH),
+        "yamnet_available": resolve_yamnet_model_dir() is not None,
+        "render_video_available": True,
+        "api_version": "0.2.0",
     }
 
 
@@ -261,6 +409,89 @@ def download_project_audio(project_id: str) -> FileResponse:
     )
 
 
+@app.post("/api/projects/{project_id}/detect-events", status_code=202)
+async def request_event_detection(
+    project_id: str, background_tasks: BackgroundTasks
+) -> dict:
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        raise HTTPException(status_code=409, detail="请先提取音频，再识别声音事件。")
+    async with event_detection_lock:
+        latest_task = database.get_latest_task(project_id, "detect_events")
+        if latest_task and latest_task["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="声音事件识别正在进行，请稍候。")
+        task = database.create_task(project_id, "detect_events")
+    background_tasks.add_task(run_event_detection, task["id"], project_id)
+    logger.info("声音事件任务已排队：%s", task["id"])
+    return serialize_project(get_project_or_404(project_id))
+
+
+@app.get("/api/projects/{project_id}/events")
+def project_events(project_id: str) -> dict:
+    get_project_or_404(project_id)
+    return {"items": database.list_events(project_id)}
+
+
+@app.get("/api/projects/{project_id}/subtitle-items")
+def project_subtitle_items(project_id: str) -> dict:
+    get_project_or_404(project_id)
+    items = transcript.build_subtitle_items(
+        database.list_segments(project_id), database.list_events(project_id)
+    )
+    return {"items": items}
+
+
+@app.patch("/api/projects/{project_id}/events/{event_id}")
+def update_project_event(
+    project_id: str, event_id: str, payload: EventUpdate
+) -> dict:
+    get_project_or_404(project_id)
+    event = database.get_event(project_id, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="未找到该声音事件。")
+    text = (payload.text if payload.text is not None else event.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="声音事件文本不能为空。")
+    updated = database.update_event_text(project_id, event_id, text)
+    invalidate_rendered_video(project_id)
+    return updated
+
+
+@app.post("/api/projects/{project_id}/render-video", status_code=202)
+async def request_render_video(
+    project_id: str, background_tasks: BackgroundTasks
+) -> dict:
+    project = get_project_or_404(project_id)
+    segments = database.list_segments(project_id)
+    events = database.list_events(project_id)
+    if not transcript.build_export_cues(segments, events):
+        raise HTTPException(status_code=409, detail="还没有可导出的字幕或声音事件。")
+    async with render_lock:
+        latest_task = database.get_latest_task(project_id, "render_video")
+        if latest_task and latest_task["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="字幕视频正在导出，请稍候。")
+        if not (VIDEO_DIR / project["video_filename"]).is_file():
+            raise HTTPException(status_code=409, detail="原视频文件不存在，无法导出。")
+        task = database.create_task(project_id, "render_video")
+    background_tasks.add_task(run_render_video, task["id"], project_id)
+    logger.info("字幕视频任务已排队：%s", task["id"])
+    return serialize_project(get_project_or_404(project_id))
+
+
+@app.get("/api/projects/{project_id}/video-with-subtitles")
+def download_rendered_video(project_id: str) -> FileResponse:
+    get_project_or_404(project_id)
+    path = RENDER_DIR / f"{project_id}.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="还没有导出字幕视频。")
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        filename=f"shengjian-{project_id[:8]}-subtitled.mp4",
+    )
+
+
 @app.post("/api/projects/{project_id}/transcribe", status_code=202)
 async def request_transcription(project_id: str, background_tasks: BackgroundTasks) -> dict:
     project = get_project_or_404(project_id)
@@ -302,7 +533,9 @@ def update_project_segment(project_id: str, segment_id: str, payload: SegmentUpd
     end_ms = payload.end_ms if payload.end_ms is not None else segment["end_ms"]
     if start_ms < 0 or end_ms <= start_ms:
         raise HTTPException(status_code=400, detail="时间范围无效，结束时间必须大于开始时间。")
-    return database.update_segment(project_id, segment_id, text, start_ms, end_ms)
+    updated = database.update_segment(project_id, segment_id, text, start_ms, end_ms)
+    invalidate_rendered_video(project_id)
+    return updated
 
 
 def format_srt_timestamp(milliseconds: int) -> str:
@@ -316,16 +549,12 @@ def format_srt_timestamp(milliseconds: int) -> str:
 def download_project_subtitles(project_id: str) -> Response:
     get_project_or_404(project_id)
     segments = database.list_segments(project_id)
-    if not segments:
-        raise HTTPException(status_code=404, detail="还没有字幕，请先进行语音转写。")
-    blocks = []
-    for index, segment in enumerate(segments, start=1):
-        blocks.append(
-            f"{index}\n{format_srt_timestamp(segment['start_ms'])} --> "
-            f"{format_srt_timestamp(segment['end_ms'])}\n{segment['text']}\n"
-        )
+    events = database.list_events(project_id)
+    cues = transcript.build_export_cues(segments, events)
+    if not cues:
+        raise HTTPException(status_code=404, detail="还没有字幕，请先进行语音转写或声音事件识别。")
     return Response(
-        content="\n".join(blocks),
+        content=transcript.cues_to_srt(cues),
         media_type="application/x-subrip",
         headers={
             "Content-Disposition": f'attachment; filename="shengjian-{project_id[:8]}.srt"'

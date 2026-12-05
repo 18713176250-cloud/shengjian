@@ -1,8 +1,6 @@
 # 声见
 
-面向听障用户的视频无障碍制作平台。第一阶段实现完全本地的媒体基础流程：上传 MP4、预览视频、查看媒体信息、后台提取音频、播放与下载 WAV。
-
-当前版本不登录、不调用云服务，也不生成字幕、说话人或声音事件识别结果。
+面向听障用户的视频无障碍制作平台。当前版本支持上传 MP4、预览视频、提取音频，并在本机用 YAMNet 识别敲门、喇叭、猫叫等声音事件，区分说话、唱歌与音乐；语音转写按需调用华为云 SIS，唱歌段会加 ♪ 标记。字幕校对同时包含语音与声音事件，最终可导出带硬字幕的 MP4 和 SRT。
 
 ## 功能与限制
 
@@ -10,9 +8,41 @@
 - 单文件最大 100 MB，视频最长 180 秒，必须同时包含视频流和音轨。
 - 上传文件以 UUID 重命名，用户文件名仅用于界面展示，不参与存储路径或命令拼接。
 - FFmpeg 后台提取第一条音轨，输出 16 kHz、单声道、16 位 PCM WAV。
-- SQLite 保存项目与任务记录；重启后历史项目仍在。
-- 重启时将未完成的提取任务标记为失败，可在项目页重新提取。
-- 预留 OBS、SIS、声音事件检测的 Python 接口，当前没有任何云服务实现或调用。
+- YAMNet 在本机识别声音事件，覆盖敲门、开关门、门铃、汽车喇叭、火车鸣笛、猫叫、狗叫、掌声、笑声、咳嗽、婴儿哭声、警报、警笛、电话铃声、玻璃碎裂、雷声、雨声等类别。音效与背景音乐事件会进入字幕校对列表，并与语音字幕一起导出。
+- 事件被归类为 `speech`（说话）、`singing`（唱歌）、`music`（音乐）或 `sound`（音效）。唱歌覆盖字幕段达到阈值时，该段文本前后自动加 `♪`，显示为 `♪歌词♪`；背景音乐事件默认显示为 `[♪背景音乐♪]`；导出的 SRT 和字幕视频同样包含。
+- 字幕校对列表同时显示语音字幕和声音事件；声音事件文本可单独修改。导出时与语音重叠的声效会合并到同一字幕块，避免同一时间出现两条字幕。
+- 语音转写调用华为云 SIS 录音文件识别，音频先上传到同区域私有 OBS 桶，再通过签名 URL 提交任务。未配置云凭据或桶时接口返回 503，界面禁用转写按钮，不会伪造字幕。
+- 转写默认使用媒体领域模型 `chinese_16k_media`，开启标点与数字规范化；支持热词表 `SIS_VOCABULARY_ID` 和本地错字替换表。
+- 导出的字幕视频为硬字幕 MP4（H.264 + AAC），任何播放器都能直接显示字幕；同时保留 SRT 下载用于其他平台。
+- SQLite 保存项目、任务、字幕和声音事件；重启后历史项目仍在。
+- 重启时将未完成的任务标记为失败，可在项目页重新执行。
+- 不登录，不做说话人分离。
+
+## 最终成品
+
+- **页面实时字幕**：只在项目页视频上叠加，用于校对预览，不单独作为交付物。
+- **最终交付物**：点击“导出字幕视频”生成的硬字幕 MP4，字幕包含对白、声音事件描述（如“（敲门声）”）和唱歌 `♪` 标记，可直接分享或上传到视频平台。
+- **附带交付物**：SRT 文件，内容与硬字幕一致，方便导入其他播放器或剪辑软件。
+
+## 声音事件与唱歌判定
+
+YAMNet 以约 0.96 秒窗口、0.48 秒步长输出 521 类 AudioSet 分数，代码把连续同标签帧合并为事件区间。默认阈值：
+
+| 类别 | 默认阈值 | 最短事件 |
+| --- | --- | --- |
+| 音效 | 0.35 | 600 ms |
+| 说话 | 0.40 | 600 ms |
+| 唱歌 | 0.25 | 600 ms |
+| 音乐 | 0.32 | 600 ms |
+
+阈值、最短时长和区间合并间隔都可以在 `.env` 调整。真实录音通常比系统合成铃声更容易被识别；如果漏检，可先调低对应标签阈值，例如：
+
+```dotenv
+YAMNET_LABEL_THRESHOLDS={"敲门声":0.25,"猫叫":0.25,"汽车喇叭":0.3}
+YAMNET_LABEL_MIN_MS={"敲门声":300}
+```
+
+字幕段的唱歌覆盖率（唱歌事件与字幕段重叠时长 / 字幕段时长）达到 `TRANSCRIPT_SINGING_OVERLAP_RATIO`（默认 0.35）时，文本前加 `♪`。
 
 ## 项目目录
 
@@ -20,24 +50,34 @@
 shengjian/
 ├─ app/
 │  ├─ __init__.py
-│  ├─ config.py          # 本地路径、限制和 FFmpeg 配置
-│  ├─ database.py        # SQLite 表结构及项目/任务操作
-│  ├─ integrations.py    # OBS、SIS、声音事件检测预留接口
-│  ├─ main.py            # FastAPI 接口、静态页面和后台任务
-│  └─ media.py           # FFprobe 校验与 FFmpeg 音频提取
+│  ├─ config.py          # 路径、限制、FFmpeg、华为云与 YAMNet 配置
+│  ├─ cloud.py           # OBS 上传签名与 SIS 录音文件转写
+│  ├─ database.py        # SQLite 项目/任务/字幕/声音事件
+│  ├─ integrations.py    # OBS、SIS、声音事件检测的接口约定
+│  ├─ audio_events.py    # YAMNet 加载、WAV 读取、事件聚合
+│  ├─ transcript.py      # 错字纠正、标点清理、唱歌 ♪ 标记
+│  ├─ media.py           # FFprobe 校验与 FFmpeg 音频提取
+│  └─ main.py            # FastAPI 接口、静态页面与后台任务
 ├─ static/
 │  ├─ index.html         # 上传与历史项目首页
-│  ├─ project.html       # 视频预览、项目信息与音频页面
+│  ├─ project.html       # 视频、音频、声音事件与字幕页面
 │  ├─ styles.css         # 响应式中文界面样式
 │  ├─ app.js             # 上传进度、拖放与历史列表
-│  └─ project.js         # 项目加载、任务提交与真实状态轮询
+│  └─ project.js         # 项目状态轮询、事件列表与字幕编辑
+├─ scripts/
+│  ├─ test_sis.py        # 命令行验证 OBS/SIS 链路
+│  ├─ e2e_check.py       # 上传、提取、事件识别的端到端检查
+│  └─ make_test_video.ps1 # 生成带语音和铃声的测试 MP4
 ├─ tests/
-│  └─ test_app.py        # 媒体校验及 API 流程测试
+│  ├─ test_app.py        # API、数据库、转写与事件流程测试
+│  └─ test_audio_events.py # 事件聚合、WAV 读取与转写后处理测试
 ├─ storage/              # 首次运行自动创建，已被 Git 忽略
 │  ├─ videos/            # UUID 命名的原始 MP4
 │  ├─ audio/             # UUID 命名的 WAV
+│  ├─ renders/           # 导出的硬字幕 MP4
+│  ├─ models/yamnet/     # 本地 YAMNet SavedModel
 │  └─ shengjian.db       # 本地 SQLite 数据库
-├─ .env.example          # 无密钥的本地配置示例
+├─ .env.example          # 无密钥的配置示例
 ├─ .gitignore
 ├─ requirements.txt
 └─ README.md
@@ -47,55 +87,61 @@ shengjian/
 
 ### 1. Python
 
-建议使用 Python 3.11.9。安装时勾选 **Add Python to PATH**。在 VS Code 中打开本项目，再打开一个新的 PowerShell 终端：
+使用 Python 3.12（本机已验证）。安装时勾选 **Add Python to PATH**：
 
 ```powershell
-py -3.11 --version
+py -3.12 --version
 ```
 
 ### 2. FFmpeg 与 FFprobe
 
-可以使用 Windows 包管理器安装：
+安装后建议把 `ffmpeg.exe`、`ffprobe.exe` 放到固定目录，例如 `C:\ffmpeg\bin`，避免移动下载目录后失效。也可以在 `.env` 中分别设置两个可执行文件的完整路径：
 
-```powershell
-winget install --id Gyan.FFmpeg -e
+```dotenv
+FFMPEG_PATH=C:/ffmpeg/bin/ffmpeg.exe
+FFPROBE_PATH=C:/ffmpeg/bin/ffprobe.exe
 ```
 
-安装后关闭并重新打开 VS Code 终端，让 PATH 生效，然后检查：
+验证：
 
 ```powershell
-ffmpeg -version
-ffprobe -version
+C:\ffmpeg\bin\ffmpeg.exe -version
+C:\ffmpeg\bin\ffprobe.exe -version
 ```
-
-两条命令都应显示版本信息。如果手动安装，请将同时包含 `ffmpeg.exe` 和 `ffprobe.exe` 的 `bin` 目录加入系统 PATH；也可以在 `.env` 中分别设置两个可执行文件的完整路径。
 
 ### 3. 创建虚拟环境并安装依赖
 
-在 VS Code 的 PowerShell 终端执行：
-
 ```powershell
-py -3.11 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-如果 PowerShell 禁止激活脚本，可在确认本机执行策略后，仅为当前用户设置：
+依赖包含 TensorFlow 与 tensorflow-hub，安装包较大；YAMNet 推理在本机 CPU 上运行，首次加载模型约需数秒到十几秒。
 
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+### 4. YAMNet 模型
+
+项目默认从 `storage/models/yamnet/<版本>/saved_model.pb` 加载离线模型，本机已包含该目录。若模型被删除，把 YAMNet SavedModel 解压到该位置，或在 `.env` 设置：
+
+```dotenv
+YAMNET_LOCAL_MODEL_DIR=D:/models/yamnet
 ```
 
-也可以不激活虚拟环境，直接使用 `.\.venv\Scripts\python.exe` 执行后续 Python 命令。
+模型目录必须同时包含 `saved_model.pb`、`variables/` 和 `assets/yamnet_class_map.csv`。没有本地模型时声音事件接口会返回 503。
 
-### 4. 本地配置
+### 5. 华为云 SIS 与 OBS
+
+1. 在华为云创建 **私有** OBS 桶，区域与 SIS 一致（例如 `cn-north-4`），把桶名填入 `OBS_BUCKET`。
+2. 准备具备 OBS 对象上传/签名和 SIS 录音文件识别权限的 AK/SK，填入 `.env`。
+3. 可选：在 SIS 控制台创建热词表，把 ID 填入 `SIS_VOCABULARY_ID`，可显著改善人名、地名、专有名词的识别。
+4. 当前 `OBS_BUCKET` 为空时，转写按钮会禁用并提示云未配置；声音事件识别不受影响。
+
+### 6. 本地配置
 
 ```powershell
 Copy-Item .env.example .env
 ```
-
-默认配置即可运行，不包含任何账号、密码或密钥：
 
 | 配置项 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -103,33 +149,40 @@ Copy-Item .env.example .env
 | `APP_PORT` | `8000` | 服务端口 |
 | `APP_DATA_DIR` | `storage` | 音视频保存目录 |
 | `APP_DATABASE_PATH` | `storage/shengjian.db` | SQLite 文件 |
+| `APP_MODEL_DIR` | `storage/models` | 本地模型根目录 |
 | `APP_MAX_FILE_BYTES` | `104857600` | 100 MB 上传限制 |
 | `APP_MAX_DURATION_SECONDS` | `180` | 3 分钟时长限制 |
 | `FFMPEG_PATH` | `ffmpeg` | FFmpeg 命令或完整路径 |
 | `FFPROBE_PATH` | `ffprobe` | FFprobe 命令或完整路径 |
+| `HUAWEICLOUD_ACCESS_KEY` | 空 | 华为云 AK |
+| `HUAWEICLOUD_SECRET_KEY` | 空 | 华为云 SK |
+| `HUAWEICLOUD_PROJECT_ID` | 空 | 华为云项目 ID |
+| `HUAWEICLOUD_REGION` | `cn-north-4` | 区域，必须与 OBS 一致 |
+| `OBS_BUCKET` | 空 | 私有 OBS 桶名 |
+| `OBS_ENDPOINT` | `obs.cn-north-4.myhuaweicloud.com` | OBS 端点，可带或不带协议 |
+| `OBS_OBJECT_PREFIX` | `shengjian/audio` | 对象键前缀 |
+| `SIS_AUDIO_PROPERTY` | `chinese_16k_media` | SIS 领域模型 |
+| `SIS_VOCABULARY_ID` | 空 | 热词表 ID |
+| `SIS_TIMEOUT_SECONDS` | `900` | 转写总超时 |
+| `SIS_POLL_INTERVAL_SECONDS` | `5` | 轮询间隔 |
+| `SIS_MAX_QUERY_FAILURES` | `5` | 连续查询失败上限 |
+| `YAMNET_SCORE_THRESHOLD` | `0.35` | 音效默认阈值 |
+| `YAMNET_MIN_EVENT_MS` | `600` | 事件最短时长 |
+| `YAMNET_MERGE_GAP_MS` | `500` | 同标签事件合并间隔 |
+| `YAMNET_LABEL_THRESHOLDS` | 空 | 按标签覆盖阈值（JSON） |
+| `YAMNET_LABEL_MIN_MS` | 空 | 按标签覆盖最短时长（JSON） |
+| `TRANSCRIPT_SINGING_OVERLAP_RATIO` | `0.35` | 唱歌覆盖率阈值 |
+| `TRANSCRIPT_CORRECTIONS` | 空 | 额外错字替换表（JSON） |
 
-Windows 完整路径示例：
+旧的 `HUAWEI_AK` / `HUAWEI_SK` / `HUAWEI_PROJECT_ID` / `HUAWEI_REGION` 键仍兼容，优先使用 `HUAWEICLOUD_*`。
 
-```dotenv
-FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe
-FFPROBE_PATH=C:\ffmpeg\bin\ffprobe.exe
-```
-
-### 5. 启动
+### 7. 启动
 
 ```powershell
 python -m app.main
 ```
 
-终端出现启动日志后，用浏览器访问：
-
-```text
-http://127.0.0.1:8000
-```
-
-停止服务：在终端按 `Ctrl+C`。再次启动后，首页会从同一个 SQLite 数据库读取历史项目。
-
-也可以在虚拟环境已激活时使用：
+浏览器访问 `http://127.0.0.1:8000`。也可以用：
 
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -137,24 +190,42 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## 使用流程
 
-1. 在首页选择或拖入 MP4，点击“开始上传”。
-2. 页面显示实际上传进度；服务端继续检查真实格式、时长、分辨率和音轨。
-3. 校验通过后自动进入项目页，可播放原视频并查看媒体信息。
-4. 点击“提取音频”，后台任务进入“已排队 / 正在后台提取”状态，页面每 1.5 秒读取一次真实状态。
-5. 成功后显示 WAV 播放器和下载按钮；失败时显示中文原因，可重新提取。
+1. 首页选择或拖入 MP4，点击“开始上传”。
+2. 项目页预览原视频；点击“提取音频”生成 16 kHz 单声道 WAV。
+3. 点击“识别声音事件”，本机 YAMNet 识别敲门、喇叭、猫叫、说话、唱歌、音乐等事件。事件列表可按时间跳转视频；任务通常需要十几秒完成首次模型加载。
+4. 点击“开始转写”。若尚未识别声音事件，转写任务会先自动检测；随后调用 SIS 转写，并按唱歌事件给字幕段加 `♪`。
+5. 在“字幕校对”中逐条修改语音字幕和声音事件（如把“（敲门声）”改成“（门外传来敲门声）”），保存后生效。播放视频时可看到实时字幕预览。
+6. 点击“导出 SRT”下载字幕文件，或点击“导出字幕视频”生成带硬字幕的 MP4；导出完成后出现“下载字幕视频”。
+
+## 转写准确度
+
+当前采用四项措施：
+
+1. 媒体领域模型 `chinese_16k_media`，适合影视、短视频中的对白与歌声。
+2. 开启 `add_punc` 与 `digit_norm`，输出带标点、数字规范化的文本。
+3. 热词表 `SIS_VOCABULARY_ID`，在华为云控制台维护人名、地名、术语。
+4. 本地后处理：清理重复标点与中文间多余空格、合并明显 ASR 错字，并支持 `TRANSCRIPT_CORRECTIONS` 自定义替换。
+
+```dotenv
+TRANSCRIPT_CORRECTIONS={"因该":"应该","按装":"安装"}
+```
+
+`TRANSCRIPT_CORRECTIONS` 会在内置规则基础上追加或覆盖同名项；修改后需重启服务生效。
 
 ## 数据与任务状态
 
-项目状态：
+项目状态：`ready` → `extracting` → `audio_ready` → `transcribing` → `transcribed`，失败为 `failed`。
 
-- `ready`：视频已校验，待提取音频。
-- `extracting`：音频任务排队或执行中。
-- `audio_ready`：音频提取成功。
-- `failed`：最近一次提取失败或服务重启导致任务中断。
+任务类型：
 
-任务状态：`queued` → `running` → `succeeded` / `failed`。每次点击提取都会新增任务记录，不覆盖历史任务。
+- `extract_audio`：FFmpeg 提取音频。
+- `detect_events`：YAMNet 声音事件识别，不改变项目主状态。
+- `transcribe`：SIS 转写，失败时项目回到 `audio_ready`，音频保留。
+- `render_video`：把最新字幕与声音事件烧录为硬字幕 MP4，不改变项目主状态。
 
-如需清空全部本地数据，先停止服务，再删除 `storage` 目录；下次启动会重新创建空目录和数据库。该操作不可恢复。
+任务状态为 `queued` → `running` → `succeeded` / `failed`。每次操作新增任务记录，不覆盖历史。
+
+清空全部本地数据：停止服务后删除 `storage` 目录，下次启动会重建空目录和数据库。该操作不可恢复。
 
 ## 基础检查
 
@@ -165,31 +236,47 @@ node --check static/app.js
 node --check static/project.js
 ```
 
-其中 Python 测试使用临时目录，不读写正式的 `storage/shengjian.db`。测试中的媒体探测与音频生成使用模拟函数，用于验证 API、数据库、文件清理和 WAV 播放/下载流程；它们不能替代本机 FFmpeg 的真实媒体测试。
+测试使用临时数据库，不读写正式 `storage/shengjian.db`；媒体探测、音频生成、SIS 与 YAMNet 在测试中使用模拟函数，真实 FFmpeg/YAMNet 链路需用实际视频验证。
 
 ## API 概览
 
 | 方法 | 地址 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/health` | 服务及 FFmpeg/FFprobe 可用性 |
+| `GET` | `/api/health` | 服务、FFmpeg/FFprobe、YAMNet 可用性 |
 | `GET` | `/api/projects` | 历史项目列表 |
 | `POST` | `/api/projects` | 上传并校验 MP4 |
-| `GET` | `/api/projects/{id}` | 项目与最近音频任务状态 |
+| `GET` | `/api/projects/{id}` | 项目、任务与事件统计 |
 | `POST` | `/api/projects/{id}/extract-audio` | 创建后台提取任务 |
+| `POST` | `/api/projects/{id}/detect-events` | 创建声音事件识别任务 |
+| `GET` | `/api/projects/{id}/events` | 声音事件列表 |
+| `GET` | `/api/projects/{id}/subtitle-items` | 合并语音字幕与声音事件的校对列表 |
+| `PATCH` | `/api/projects/{id}/events/{event_id}` | 修改声音事件文本 |
+| `POST` | `/api/projects/{id}/render-video` | 创建硬字幕视频导出任务 |
+| `GET` | `/api/projects/{id}/video-with-subtitles` | 下载导出的硬字幕 MP4 |
+| `POST` | `/api/projects/{id}/transcribe` | 创建 SIS 转写任务（自动检测唱歌段） |
+| `GET` | `/api/projects/{id}/segments` | 字幕段列表 |
+| `PATCH` | `/api/projects/{id}/segments/{segment_id}` | 修改字幕文本或时间 |
+| `GET` | `/api/projects/{id}/subtitles.srt` | 导出 SRT |
 | `GET` | `/api/projects/{id}/video` | 原视频播放 |
 | `GET` | `/api/projects/{id}/audio` | WAV 播放 |
 | `GET` | `/api/projects/{id}/audio/download` | WAV 下载 |
 
-FastAPI 自带接口文档位于 `http://127.0.0.1:8000/docs`。
+FastAPI 接口文档位于 `http://127.0.0.1:8000/docs`。
 
 ## 常见问题
 
-- **“未检测到 FFprobe / FFmpeg”**：确认两条版本命令均可在启动服务的同一个终端运行，并重新启动服务。
-- **“文件的真实格式不是 MP4”**：扩展名改为 `.mp4` 不等于转码，请先用视频工具真正转换为 MP4。
-- **“未检测到音轨”**：当前流程要求视频含音轨，无声视频不能进入提取步骤。
-- **浏览器不能预览视频**：MP4 只是封装格式，内部编码也可能不受浏览器支持；音频提取仍可按任务结果判断。
-- **端口被占用**：修改 `.env` 中的 `APP_PORT`，重新启动并访问对应端口。
+- **“未检测到 FFprobe / FFmpeg”**：确认 `.env` 路径存在，或两条版本命令可在启动服务的同一个终端运行。
+- **声音事件一直失败或返回 503**：确认 `storage/models/yamnet/<版本>/saved_model.pb` 与 `assets/yamnet_class_map.csv` 存在，或设置 `YAMNET_LOCAL_MODEL_DIR`。
+- **转写按钮禁用**：检查 `HUAWEICLOUD_ACCESS_KEY`、`HUAWEICLOUD_SECRET_KEY`、`HUAWEICLOUD_PROJECT_ID`、`OBS_BUCKET` 是否齐全。
+- **SIS 返回 403 / 上传失败**：确认 AK/SK 有 OBS 与 SIS 权限，桶为私有桶，区域与 `HUAWEICLOUD_REGION` 一致。
+- **SIS 返回 401 / not subscribe this service**：当前华为云账号尚未开通“语音交互服务 SIS”，请在控制台开通录音文件识别服务后重试。
+- **转写错字多**：优先配置热词表；其次补充 `TRANSCRIPT_CORRECTIONS`。模型无法保证 100% 准确，仍需人工校对。
+- **敲门/猫叫等未识别**：降低对应标签阈值或最短时长；系统合成铃声与真实环境录音的模型分数差异较大。
+- **唱歌段没有 ♪**：降低 `TRANSCRIPT_SINGING_OVERLAP_RATIO`，或通过 `YAMNET_LABEL_THRESHOLDS` 降低“唱歌”阈值。
+- **首次识别很慢**：TensorFlow 首次加载模型需要数秒到十几秒，后续任务会复用已加载模型。
+- **端口被占用**：修改 `.env` 的 `APP_PORT` 后重启。
+- **点击“导出字幕视频”没反应**：通常是仍在运行旧服务进程，或浏览器缓存了旧脚本。停止服务后重新运行 `python -m app.main`，再按 `Ctrl+F5` 强制刷新。访问 `/api/health` 应看到 `"render_video_available": true`，`/docs` 中应存在 `/api/projects/{id}/render-video`。
 
-## 后续模块
+## 后续方向
 
-`app/integrations.py` 使用 `Protocol` 定义 OBS 上传、SIS 转写和声音事件检测的边界。后续实现这些接口并接入业务流程时，再添加对应配置；第一阶段不会读取或请求任何云端凭据。
+说话人分离、字幕样式可配置、时间轴拖拽校对、批量项目管理，以及基于词级置信度的自动纠错。

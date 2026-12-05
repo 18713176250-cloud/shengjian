@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -8,14 +9,39 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def env_value(*names: str, default: str = "") -> str:
+    for name in names:
+        value = os.getenv(name)
+        if value is not None and value.strip():
+            return value.strip()
+    return default
+
+
 def get_path(env_name: str, default: str) -> Path:
     value = Path(os.getenv(env_name, default))
     return value if value.is_absolute() else BASE_DIR / value
 
 
+def normalize_endpoint(value: str) -> str:
+    return value.replace("https://", "").replace("http://", "").strip().strip("/")
+
+
+def parse_json_env(name: str) -> dict:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 DATA_DIR = get_path("APP_DATA_DIR", "storage")
 VIDEO_DIR = DATA_DIR / "videos"
 AUDIO_DIR = DATA_DIR / "audio"
+RENDER_DIR = DATA_DIR / "renders"
+MODEL_DIR = get_path("APP_MODEL_DIR", "storage/models")
 DATABASE_PATH = get_path("APP_DATABASE_PATH", "storage/shengjian.db")
 STATIC_DIR = BASE_DIR / "static"
 
@@ -26,15 +52,68 @@ FFPROBE_PATH = os.getenv("FFPROBE_PATH", "ffprobe")
 APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
 
-HUAWEI_AK = os.getenv("HUAWEI_AK", "")
-HUAWEI_SK = os.getenv("HUAWEI_SK", "")
-HUAWEI_PROJECT_ID = os.getenv("HUAWEI_PROJECT_ID", "")
-HUAWEI_REGION = os.getenv("HUAWEI_REGION", "cn-north-4")
-OBS_BUCKET = os.getenv("OBS_BUCKET", "")
-OBS_ENDPOINT = os.getenv("OBS_ENDPOINT", "obs.cn-north-4.myhuaweicloud.com")
-SIS_MODEL = os.getenv("SIS_MODEL", "chinese_16k_media")
-SIS_TIMEOUT_SECONDS = int(os.getenv("SIS_TIMEOUT_SECONDS", "180"))
-SIS_POLL_INTERVAL_SECONDS = float(os.getenv("SIS_POLL_INTERVAL_SECONDS", "3"))
+HUAWEI_AK = env_value("HUAWEICLOUD_ACCESS_KEY", "HUAWEI_AK")
+HUAWEI_SK = env_value("HUAWEICLOUD_SECRET_KEY", "HUAWEI_SK")
+HUAWEI_PROJECT_ID = env_value("HUAWEICLOUD_PROJECT_ID", "HUAWEI_PROJECT_ID")
+HUAWEI_REGION = env_value("HUAWEICLOUD_REGION", "HUAWEI_REGION", default="cn-north-4")
+OBS_BUCKET = env_value("OBS_BUCKET", default="")
+OBS_ENDPOINT = normalize_endpoint(
+    env_value("OBS_ENDPOINT", default="obs.cn-north-4.myhuaweicloud.com")
+)
+OBS_OBJECT_PREFIX = env_value("OBS_OBJECT_PREFIX", default="shengjian/audio").strip("/")
+SIS_MODEL = env_value("SIS_MODEL", "SIS_AUDIO_PROPERTY", default="chinese_16k_media")
+SIS_VOCABULARY_ID = env_value("SIS_VOCABULARY_ID", default="")
+SIS_TIMEOUT_SECONDS = int(env_value("SIS_TIMEOUT_SECONDS", default="900"))
+SIS_POLL_INTERVAL_SECONDS = float(env_value("SIS_POLL_INTERVAL_SECONDS", default="5"))
+SIS_MAX_QUERY_FAILURES = int(env_value("SIS_MAX_QUERY_FAILURES", default="5"))
 
-for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, DATABASE_PATH.parent):
+YAMNET_MODEL_HANDLE = env_value(
+    "YAMNET_MODEL_HANDLE", default="https://tfhub.dev/google/yamnet/1"
+)
+_yamnet_local = env_value("YAMNET_LOCAL_MODEL_DIR")
+YAMNET_LOCAL_MODEL_DIR = (
+    (Path(_yamnet_local) if Path(_yamnet_local).is_absolute() else BASE_DIR / _yamnet_local)
+    if _yamnet_local
+    else None
+)
+YAMNET_SCORE_THRESHOLD = float(env_value("YAMNET_SCORE_THRESHOLD", default="0.35"))
+YAMNET_MIN_EVENT_MS = int(env_value("YAMNET_MIN_EVENT_MS", default="600"))
+YAMNET_MERGE_GAP_MS = int(env_value("YAMNET_MERGE_GAP_MS", default="500"))
+YAMNET_LABEL_THRESHOLDS = {
+    str(key): float(value)
+    for key, value in parse_json_env("YAMNET_LABEL_THRESHOLDS").items()
+}
+YAMNET_LABEL_MIN_MS = {
+    str(key): int(value)
+    for key, value in parse_json_env("YAMNET_LABEL_MIN_MS").items()
+}
+
+TRANSCRIPT_SINGING_OVERLAP_RATIO = float(
+    env_value("TRANSCRIPT_SINGING_OVERLAP_RATIO", default="0.35")
+)
+TRANSCRIPT_SINGING_PREFIX = env_value("TRANSCRIPT_SINGING_PREFIX", default="♪ ")
+TRANSCRIPT_CORRECTIONS = {
+    str(key): str(value)
+    for key, value in parse_json_env("TRANSCRIPT_CORRECTIONS").items()
+}
+
+for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, RENDER_DIR, MODEL_DIR, DATABASE_PATH.parent):
     directory.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_yamnet_model_dir() -> Path | None:
+    if YAMNET_LOCAL_MODEL_DIR is not None:
+        return YAMNET_LOCAL_MODEL_DIR
+    root = MODEL_DIR / "yamnet"
+    if not root.is_dir():
+        return None
+    candidates = sorted(
+        (
+            path
+            for path in root.iterdir()
+            if path.is_dir() and (path / "saved_model.pb").is_file()
+        ),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None

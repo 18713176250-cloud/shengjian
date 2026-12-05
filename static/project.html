@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="声见本地视频项目：预览视频、提取音频并生成可校对字幕。">
   <title>项目详情 · 声见</title>
-  <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/project.js" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261204">
+  <script src="/static/project.js?v=20261204" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -14,7 +14,7 @@
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span>声见</span>
     </a>
-    <span class="phase-badge"><span class="status-dot"></span>第二阶段 · 语音转写</span>
+    <span class="phase-badge"><span class="status-dot"></span>第二阶段 · 声效与语音转写</span>
   </header>
 
   <main class="project-main">
@@ -33,8 +33,11 @@
 
       <div class="project-layout">
         <section class="video-panel" aria-label="视频预览">
-          <video id="video-player" controls playsinline preload="metadata">你的浏览器不支持视频播放，请使用下载功能或更换浏览器。</video>
-          <div class="video-caption"><span>原始视频预览</span><span>声音提取不会修改原视频</span></div>
+          <div class="video-stage">
+            <video id="video-player" controls playsinline preload="metadata">你的浏览器不支持视频播放，请使用下载功能或更换浏览器。</video>
+            <div class="live-caption hidden" id="live-caption" aria-live="polite"></div>
+          </div>
+          <div class="video-caption"><span>原始视频预览</span><span>播放时叠加实时字幕，仅供校对预览</span></div>
         </section>
         <p class="message error-message hidden" id="video-error" role="alert"></p>
 
@@ -64,9 +67,18 @@
             <a class="secondary-button" id="audio-download" href="#" download>下载 WAV 音频</a>
           </section>
 
+          <section class="events-card hidden" id="events-card" aria-labelledby="events-title">
+            <h2 id="events-title">声音事件</h2>
+            <p class="task-description">本地 YAMNet 识别敲门、喇叭、猫叫等声音，并区分说话、唱歌与音乐。点击事件可跳到对应画面。</p>
+            <button class="secondary-button" id="detect-button" type="button">识别声音事件 <span aria-hidden="true">→</span></button>
+            <p class="message error-message hidden" id="events-error" role="alert"></p>
+            <div class="process-status"><span>识别任务状态</span><strong id="events-status">尚未创建任务</strong></div>
+            <div class="event-list" id="event-list"></div>
+          </section>
+
           <section class="transcribe-card" aria-labelledby="transcribe-title">
             <h2 id="transcribe-title">语音转写</h2>
-            <p class="task-description">调用华为云 SIS 把音频识别为带时间戳的字幕。</p>
+            <p class="task-description">调用华为云 SIS 识别语音；转写前会用本地模型判断唱歌段，并在字幕前加 ♪。</p>
             <button class="primary-button" id="transcribe-button" type="button">开始转写 <span aria-hidden="true">→</span></button>
             <p class="message error-message hidden" id="transcribe-error" role="alert"></p>
             <div class="process-status"><span>识别任务状态</span><strong id="transcribe-status">尚未创建任务</strong></div>
@@ -77,15 +89,21 @@
       <section class="subtitle-card hidden" id="subtitle-card" aria-labelledby="subtitle-title">
         <div class="subtitle-heading">
           <div><p class="eyebrow">SUBTITLES</p><h2 id="subtitle-title">字幕校对</h2></div>
-          <a class="secondary-button" id="srt-download" href="#" download>导出 SRT</a>
+          <div class="subtitle-actions">
+            <a class="secondary-button" id="srt-download" href="#" download>导出 SRT</a>
+            <button class="primary-button" id="render-button" type="button">导出字幕视频 <span aria-hidden="true">→</span></button>
+            <a class="secondary-button hidden" id="rendered-download" href="#" download>下载字幕视频</a>
+          </div>
         </div>
-        <p class="task-description">识别结果可能不完全准确。修改文本框后点“保存”，导出的 SRT 会使用最新内容。</p>
+        <p class="task-description">这里同时列出语音字幕和识别到的声音事件（如敲门声、背景音乐），都可以直接修改。保存后，导出的 SRT 和字幕视频会使用最新内容。</p>
         <p class="message error-message hidden" id="subtitle-error" role="alert"></p>
+        <p class="message error-message hidden" id="render-error" role="alert"></p>
+        <div class="process-status"><span>字幕视频状态</span><strong id="render-status">尚未生成</strong></div>
         <div class="segment-list" id="segment-list"></div>
       </section>
     </div>
   </main>
 
-  <footer class="site-footer"><span>声见 · 本地项目工作区</span><span>音频提取 · 华为云 SIS 语音转写</span></footer>
+  <footer class="site-footer"><span>声见 · 本地项目工作区</span><span>音频提取 · 声音事件 · 华为云 SIS 语音转写</span></footer>
 </body>
 </html>

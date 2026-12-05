@@ -226,7 +226,8 @@ class ApiFlowTests(unittest.TestCase):
         ]
         project = self.create_audio_ready_project()
 
-        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        with patch("app.main.audio_events.detect_events", return_value=[]):
+            response = self.client.post(f"/api/projects/{project['id']}/transcribe")
         self.assertEqual(response.status_code, 202, response.text)
 
         detail = self.client.get(f"/api/projects/{project['id']}").json()
@@ -273,7 +274,8 @@ class ApiFlowTests(unittest.TestCase):
         self, _configured_mock, _transcribe_mock
     ):
         project = self.create_audio_ready_project()
-        response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        with patch("app.main.audio_events.detect_events", return_value=[]):
+            response = self.client.post(f"/api/projects/{project['id']}/transcribe")
         self.assertEqual(response.status_code, 202)
 
         detail = self.client.get(f"/api/projects/{project['id']}").json()
@@ -281,6 +283,109 @@ class ApiFlowTests(unittest.TestCase):
         self.assertTrue(detail["has_audio"])
         self.assertEqual(detail["latest_transcription_task"]["status"], "failed")
         self.assertIn("识别失败", detail["latest_transcription_task"]["error_message"])
+
+    def test_detect_events_requires_audio(self):
+        project = database.create_project(
+            "无音频.mp4", f"{uuid.uuid4()}.mp4", 10, 640, 360, 100
+        )
+        response = self.client.post(f"/api/projects/{project['id']}/detect-events")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("先提取音频", response.json()["detail"])
+
+    def test_detect_events_saves_and_lists_events(self):
+        project = self.create_audio_ready_project()
+        detected = [
+            {"start_ms": 0, "end_ms": 900, "label": "敲门声", "kind": "sound", "score": 0.82},
+            {"start_ms": 1200, "end_ms": 2400, "label": "唱歌", "kind": "singing", "score": 0.64},
+        ]
+        with patch("app.main.audio_events.detect_events", return_value=detected):
+            response = self.client.post(f"/api/projects/{project['id']}/detect-events")
+        self.assertEqual(response.status_code, 202, response.text)
+
+        detail = self.client.get(f"/api/projects/{project['id']}").json()
+        self.assertEqual(detail["event_count"], 2)
+        self.assertTrue(detail["has_events"])
+        self.assertEqual(detail["latest_event_task"]["status"], "succeeded")
+
+        events = self.client.get(
+            f"/api/projects/{project['id']}/events"
+        ).json()["items"]
+        self.assertEqual([event["label"] for event in events], ["敲门声", "唱歌"])
+        self.assertEqual(events[0]["kind"], "sound")
+
+    @patch("app.main.cloud.transcribe_wav")
+    @patch("app.main.cloud.is_cloud_configured", return_value=True)
+    def test_transcribe_marks_singing_and_refines_text(
+        self, _configured_mock, transcribe_mock
+    ):
+        transcribe_mock.return_value = [
+            {"start_ms": 0, "end_ms": 1500, "text": "因该 这样，，"}
+        ]
+        project = self.create_audio_ready_project()
+        detected = [
+            {"start_ms": 0, "end_ms": 2000, "label": "唱歌", "kind": "singing", "score": 0.8}
+        ]
+        with patch("app.main.audio_events.detect_events", return_value=detected):
+            response = self.client.post(f"/api/projects/{project['id']}/transcribe")
+        self.assertEqual(response.status_code, 202, response.text)
+
+        segments = self.client.get(
+            f"/api/projects/{project['id']}/segments"
+        ).json()["items"]
+        self.assertEqual(segments[0]["text"], "♪应该这样♪")
+
+    def test_subtitle_items_include_events_and_can_edit_event_text(self):
+        project = self.create_audio_ready_project()
+        database.replace_segments(
+            project["id"],
+            [{"start_ms": 0, "end_ms": 2000, "text": "你好"}],
+        )
+        database.replace_events(
+            project["id"],
+            [
+                {"start_ms": 1200, "end_ms": 1800, "label": "敲门声", "kind": "sound", "score": 0.82},
+                {"start_ms": 6000, "end_ms": 7000, "label": "猫叫", "kind": "sound", "score": 0.9},
+            ],
+        )
+
+        items = self.client.get(
+            f"/api/projects/{project['id']}/subtitle-items"
+        ).json()["items"]
+        types = [(item["type"], item["text"]) for item in items]
+        self.assertIn(("speech", "你好"), types)
+        self.assertIn(("event", "（敲门声）"), types)
+        self.assertIn(("event", "（猫叫）"), types)
+
+        event_id = next(item["id"] for item in items if item["text"] == "（敲门声）")
+        edited = self.client.patch(
+            f"/api/projects/{project['id']}/events/{event_id}",
+            json={"text": "（门外传来敲门声）"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["text"], "（门外传来敲门声）")
+
+        srt = self.client.get(f"/api/projects/{project['id']}/subtitles.srt").text
+        self.assertIn("你好 （门外传来敲门声）", srt)
+        self.assertIn("（猫叫）", srt)
+
+    def test_render_video_requires_subtitles(self):
+        project = self.create_audio_ready_project()
+        response = self.client.post(f"/api/projects/{project['id']}/render-video")
+        self.assertEqual(response.status_code, 409)
+
+    def test_render_video_task_is_queued(self):
+        project = self.create_audio_ready_project()
+        (VIDEO_DIR / project["video_filename"]).write_bytes(b"fake-video")
+        database.replace_segments(
+            project["id"],
+            [{"start_ms": 0, "end_ms": 1500, "text": "你好"}],
+        )
+        with patch("app.main.run_render_video") as render_mock:
+            response = self.client.post(f"/api/projects/{project['id']}/render-video")
+        self.assertEqual(response.status_code, 202, response.text)
+        render_mock.assert_called_once()
+        detail = self.client.get(f"/api/projects/{project['id']}").json()
+        self.assertEqual(detail["latest_render_task"]["task_type"], "render_video")
 
     def test_restart_marks_unfinished_transcription_and_restores_audio(self):
         project = self.create_audio_ready_project()
