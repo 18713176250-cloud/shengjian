@@ -41,6 +41,8 @@ DATA_DIR = get_path("APP_DATA_DIR", "storage")
 VIDEO_DIR = DATA_DIR / "videos"
 AUDIO_DIR = DATA_DIR / "audio"
 RENDER_DIR = DATA_DIR / "renders"
+EMOTION_DIR = DATA_DIR / "emotion"
+PACKAGE_DIR = DATA_DIR / "packages"
 MODEL_DIR = get_path("APP_MODEL_DIR", "storage/models")
 DATABASE_PATH = get_path("APP_DATABASE_PATH", "storage/shengjian.db")
 STATIC_DIR = BASE_DIR / "static"
@@ -107,7 +109,7 @@ SINGING_WHISPER_LANGUAGE = env_value("SINGING_WHISPER_LANGUAGE", default="zh")
 SINGING_MIN_OVERLAP_MS = int(env_value("SINGING_MIN_OVERLAP_MS", default="200"))
 SINGING_FALLBACK_TEXT = env_value("SINGING_FALLBACK_TEXT", default="[♪ 歌声 ♪]")
 
-for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, RENDER_DIR, MODEL_DIR, DATABASE_PATH.parent):
+for directory in (DATA_DIR, VIDEO_DIR, AUDIO_DIR, RENDER_DIR, EMOTION_DIR, PACKAGE_DIR, MODEL_DIR, DATABASE_PATH.parent):
     directory.mkdir(parents=True, exist_ok=True)
 
 

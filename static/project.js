@@ -27,6 +27,8 @@ const subtitleCard = document.querySelector("#subtitle-card");
 const subtitleError = document.querySelector("#subtitle-error");
 const segmentList = document.querySelector("#segment-list");
 const srtDownload = document.querySelector("#srt-download");
+const editorLink = document.querySelector("#editor-link");
+const editorLinkTop = document.querySelector("#editor-link-top");
 const renderButton = document.querySelector("#render-button");
 const renderError = document.querySelector("#render-error");
 const renderStatus = document.querySelector("#render-status");
@@ -225,6 +227,8 @@ function renderProject(project) {
 
   subtitleCard.classList.toggle("hidden", !project.has_subtitle_items);
   srtDownload.href = project.subtitles_url;
+  editorLink.href = project.editor_url;
+  editorLinkTop.href = project.editor_url;
   const justFinishedTranscribing = project.status === "transcribed" && lastProjectStatus === "transcribing";
   if (project.has_subtitle_items && (project.subtitle_item_count !== renderedSubtitleCount || justFinishedTranscribing)) {
     renderedSubtitleCount = project.subtitle_item_count;

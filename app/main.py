@@ -11,14 +11,25 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import audio_events, cloud, database, singing, transcript
+from app import (
+    audio_events,
+    cloud,
+    database,
+    emotion,
+    package_builder,
+    singing,
+    subtitle_project,
+    transcript,
+)
 from app.config import (
     APP_HOST,
     APP_PORT,
     AUDIO_DIR,
+    EMOTION_DIR,
     FFMPEG_PATH,
     FFPROBE_PATH,
     MAX_FILE_BYTES,
+    PACKAGE_DIR,
     RENDER_DIR,
     STATIC_DIR,
     VIDEO_DIR,
@@ -70,12 +81,89 @@ def get_project_or_404(project_id: str) -> dict:
 
 
 def invalidate_rendered_video(project_id: str) -> None:
-    path = RENDER_DIR / f"{project_id}.mp4"
-    if path.exists():
+    targets = [
+        RENDER_DIR / f"{project_id}.mp4",
+        RENDER_DIR / f"{project_id}-cinema.mp4",
+        RENDER_DIR / f"{project_id}-vertical.mp4",
+        RENDER_DIR / f"{project_id}-subtitle-only.mp4",
+    ]
+    for path in targets:
+        if path.exists():
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning("无法删除过期导出文件：%s", path)
+    package_zip = PACKAGE_DIR / f"{project_id}.zip"
+    if package_zip.exists():
         try:
-            path.unlink()
+            package_zip.unlink()
         except OSError:
-            logger.warning("无法删除过期字幕视频：%s", path)
+            logger.warning("无法删除过期放映包：%s", package_zip)
+    package_dir = PACKAGE_DIR / project_id
+    if package_dir.exists():
+        shutil.rmtree(package_dir, ignore_errors=True)
+
+
+EXPORT_VARIANTS = {
+    "cinema": {
+        "task_type": "render_cinema",
+        "suffix": "-cinema.mp4",
+        "label": "影院版",
+    },
+    "vertical": {
+        "task_type": "render_vertical",
+        "suffix": "-vertical.mp4",
+        "label": "竖屏传播版",
+    },
+    "subtitle_only": {
+        "task_type": "render_subtitle_only",
+        "suffix": "-subtitle-only.mp4",
+        "label": "纯字幕版",
+    },
+    "package": {
+        "task_type": "export_package",
+        "suffix": ".zip",
+        "label": "无障碍放映包",
+    },
+}
+
+
+def export_path(project_id: str, variant: str) -> Path:
+    info = EXPORT_VARIANTS.get(variant)
+    if info is None:
+        raise HTTPException(status_code=404, detail="未知的导出类型。")
+    if variant == "package":
+        return PACKAGE_DIR / f"{project_id}.zip"
+    return RENDER_DIR / f"{project_id}{info['suffix']}"
+
+
+def get_or_build_subtitle_project(project_id: str) -> dict:
+    data = database.get_subtitle_project(project_id)
+    if data is not None:
+        return data
+    project = get_project_or_404(project_id)
+    data = subtitle_project.build_subtitle_project(
+        project,
+        database.list_segments(project_id),
+        database.list_events(project_id),
+        database.list_lexicon(),
+    )
+    database.save_subtitle_project(project_id, data)
+    return data
+
+
+def sync_project_cue(project_id: str, source_id: str, **fields) -> None:
+    data = database.get_subtitle_project(project_id)
+    if not data:
+        return
+    changed = False
+    for cue in data.get("cues") or []:
+        if cue.get("source_id") != source_id:
+            continue
+        cue.update(fields)
+        changed = True
+    if changed:
+        database.save_subtitle_project(project_id, data)
 
 
 def serialize_project(project: dict) -> dict:
@@ -107,11 +195,16 @@ def serialize_project(project: dict) -> dict:
     events = database.list_events(result["id"])
     result["event_count"] = len(events)
     result["has_events"] = len(events) > 0
-    subtitle_items = transcript.build_subtitle_items(segments, events)
+    subtitle_data = database.get_subtitle_project(result["id"])
+    if subtitle_data and subtitle_data.get("cues"):
+        subtitle_items = subtitle_project.project_cues_to_items(subtitle_data)
+    else:
+        subtitle_items = transcript.build_subtitle_items(segments, events)
     result["subtitle_item_count"] = len(subtitle_items)
     result["has_subtitle_items"] = len(subtitle_items) > 0
     render_path = RENDER_DIR / f"{result['id']}.mp4"
-    result["render_available"] = render_path.is_file()
+    cinema_path = RENDER_DIR / f"{result['id']}-cinema.mp4"
+    result["render_available"] = cinema_path.is_file() or render_path.is_file()
     result["rendered_video_url"] = (
         f"/api/projects/{result['id']}/video-with-subtitles"
         if result["render_available"]
@@ -120,6 +213,22 @@ def serialize_project(project: dict) -> dict:
     result["latest_render_task"] = database.get_latest_task(
         result["id"], "render_video"
     )
+    result["editor_url"] = f"/projects/{result['id']}/editor"
+    exports = {}
+    for variant, info in EXPORT_VARIANTS.items():
+        path = export_path(result["id"], variant)
+        exports[variant] = {
+            "label": info["label"],
+            "available": path.is_file(),
+            "url": (
+                f"/api/projects/{result['id']}/export/{variant}/download"
+                if path.is_file()
+                else None
+            ),
+            "latest_task": database.get_latest_task(result["id"], info["task_type"]),
+        }
+    result["exports"] = exports
+    result["package_available"] = exports["package"]["available"]
     result["cloud_configured"] = cloud.is_cloud_configured()
     return result
 
@@ -153,6 +262,7 @@ async def run_audio_extraction(task_id: str, project_id: str) -> None:
         database.replace_segments(project_id, [])
         database.replace_events(project_id, [])
         invalidate_rendered_video(project_id)
+        database.delete_subtitle_project(project_id)
         logger.info("音频任务成功：%s", task_id)
     except MediaError as error:
         logger.error("音频任务失败：%s，%s", task_id, error.message)
@@ -172,6 +282,15 @@ class EventUpdate(BaseModel):
     text: str | None = None
 
 
+class SubtitleProjectPayload(BaseModel):
+    data: dict
+
+
+class LexiconPayload(BaseModel):
+    label: str
+    replacement: str
+
+
 def run_event_detection(task_id: str, project_id: str) -> None:
     project = database.get_project(project_id)
     if project is None:
@@ -187,6 +306,7 @@ def run_event_detection(task_id: str, project_id: str) -> None:
         events = audio_events.detect_events(AUDIO_DIR / audio_filename)
         database.replace_events(project_id, events)
         invalidate_rendered_video(project_id)
+        database.delete_subtitle_project(project_id)
         database.complete_event_task(task_id, project_id)
         logger.info("声音事件任务成功：%s，共 %s 条", task_id, len(events))
     except audio_events.EventDetectionError as error:
@@ -227,6 +347,7 @@ def run_transcription(task_id: str, project_id: str) -> None:
             logger.warning("歌声歌词识别整体失败，保留原字幕", exc_info=True)
         database.replace_segments(project_id, segments)
         invalidate_rendered_video(project_id)
+        database.delete_subtitle_project(project_id)
         database.complete_transcription(task_id, project_id)
         logger.info("转写任务成功：%s，共 %s 段", task_id, len(segments))
     except cloud.CloudError as error:
@@ -238,14 +359,19 @@ def run_transcription(task_id: str, project_id: str) -> None:
 
 
 def run_render_video(task_id: str, project_id: str) -> None:
+    run_export_variant(task_id, project_id, "cinema")
+
+
+def run_export_variant(task_id: str, project_id: str, variant: str) -> None:
     project = database.get_project(project_id)
     if project is None:
-        logger.error("字幕视频任务找不到项目：%s", project_id)
+        logger.error("导出任务找不到项目：%s", project_id)
         return
-    segments = database.list_segments(project_id)
-    events = database.list_events(project_id)
-    cues = transcript.build_export_cues(segments, events)
-    if not cues:
+    if variant not in EXPORT_VARIANTS:
+        database.fail_render_task(task_id, project_id, "未知的导出类型。")
+        return
+    data = get_or_build_subtitle_project(project_id)
+    if not (data.get("cues") or []):
         database.fail_render_task(task_id, project_id, "还没有可导出的字幕或声音事件。")
         return
     video_path = VIDEO_DIR / project["video_filename"]
@@ -254,32 +380,101 @@ def run_render_video(task_id: str, project_id: str) -> None:
         return
 
     database.set_task_running(task_id)
-    output_path = RENDER_DIR / f"{project_id}.mp4"
+    output_path = export_path(project_id, variant)
     ass_path = RENDER_DIR / f"{task_id}.ass"
-    logger.info("字幕视频任务开始运行：%s", task_id)
+    logger.info("导出任务开始运行：%s (%s)", task_id, variant)
     try:
-        ass_path.write_text(transcript.cues_to_ass(cues), encoding="utf-8")
-        command = [
-            FFMPEG_PATH,
-            "-y",
-            "-i",
-            str(video_path),
-            "-vf",
-            f"subtitles={ass_path.name}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "20",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-movflags",
-            "+faststart",
-            str(output_path),
-        ]
+        if variant == "package":
+            wav_path = (
+                AUDIO_DIR / project["audio_filename"]
+                if project.get("audio_filename")
+                else Path("")
+            )
+            curve = emotion.get_emotion(project_id, wav_path)
+            chapters = subtitle_project.build_chapters(
+                data, int(float(project["duration_seconds"]) * 1000)
+            )
+            package_builder.build_package(
+                project_id, project, data, curve, chapters, video_path
+            )
+            database.complete_render_task(task_id, project_id)
+            logger.info("放映包任务成功：%s", task_id)
+            return
+
+        canvas = data.get("canvas") or {}
+        width = int(canvas.get("width") or 1920)
+        height = int(canvas.get("height") or 1080)
+        font_scale = 1.0
+        include_kinds = None
+        if variant == "vertical":
+            width, height, font_scale = 1080, 1920, 1.35
+        elif variant == "subtitle_only":
+            include_kinds = {"speech", "singing", "sound"}
+        ass_path.write_text(
+            subtitle_project.generate_ass(
+                data,
+                width=width,
+                height=height,
+                font_scale=font_scale,
+                include_kinds=include_kinds,
+            ),
+            encoding="utf-8",
+        )
+        if variant == "vertical":
+            filter_complex = (
+                "[0:v]split=2[v1][v2];"
+                "[v1]scale=1080:1920:force_original_aspect_ratio=increase,"
+                "crop=1080:1920,boxblur=20:5[bg];"
+                "[v2]scale=1080:-2[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2,subtitles={ass_path.name}[vout]"
+            )
+            command = [
+                FFMPEG_PATH,
+                "-y",
+                "-i",
+                str(video_path),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-map",
+                "0:a?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "22",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+        else:
+            command = [
+                FFMPEG_PATH,
+                "-y",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"subtitles={ass_path.name}",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
         result = subprocess.run(
             command,
             cwd=str(RENDER_DIR),
@@ -290,10 +485,10 @@ def run_render_video(task_id: str, project_id: str) -> None:
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip()[-800:] or "FFmpeg 字幕烧录失败")
         database.complete_render_task(task_id, project_id)
-        logger.info("字幕视频任务成功：%s", task_id)
+        logger.info("导出任务成功：%s (%s)", task_id, variant)
     except Exception:
-        logger.exception("字幕视频任务失败：%s", task_id)
-        database.fail_render_task(task_id, project_id, "字幕视频导出失败，请稍后重试。")
+        logger.exception("导出任务失败：%s (%s)", task_id, variant)
+        database.fail_render_task(task_id, project_id, "导出失败，请稍后重试。")
         if output_path.exists():
             try:
                 output_path.unlink()
@@ -313,6 +508,31 @@ def health() -> dict:
         "render_video_available": True,
         "api_version": "0.2.0",
     }
+
+
+@app.get("/api/themes")
+def list_themes() -> dict:
+    return {"default": subtitle_project.DEFAULT_THEME, "items": subtitle_project.THEMES}
+
+
+@app.get("/api/lexicon")
+def get_lexicon() -> dict:
+    return {"items": database.list_lexicon()}
+
+
+@app.post("/api/lexicon", status_code=201)
+def create_lexicon(payload: LexiconPayload) -> dict:
+    label = payload.label.strip()
+    replacement = payload.replacement.strip()
+    if not label or not replacement:
+        raise HTTPException(status_code=400, detail="声音标签和替换文本都不能为空。")
+    return database.upsert_lexicon(label, replacement)
+
+
+@app.delete("/api/lexicon/{lexicon_id}", status_code=204)
+def remove_lexicon(lexicon_id: str) -> Response:
+    database.delete_lexicon(lexicon_id)
+    return Response(status_code=204)
 
 
 @app.get("/api/projects")
@@ -341,6 +561,7 @@ async def create_project(file: UploadFile = File(...)) -> dict:
             width=media_info.width,
             height=media_info.height,
             file_size=file_size,
+            fps=media_info.fps,
         )
         persisted = True
         logger.info("项目创建成功：%s", project["id"])
@@ -440,10 +661,75 @@ def project_events(project_id: str) -> dict:
 @app.get("/api/projects/{project_id}/subtitle-items")
 def project_subtitle_items(project_id: str) -> dict:
     get_project_or_404(project_id)
+    data = database.get_subtitle_project(project_id)
+    if data and data.get("cues"):
+        return {"items": subtitle_project.project_cues_to_items(data)}
     items = transcript.build_subtitle_items(
         database.list_segments(project_id), database.list_events(project_id)
     )
     return {"items": items}
+
+
+@app.get("/api/projects/{project_id}/subtitle-project")
+def get_subtitle_project(project_id: str) -> dict:
+    get_project_or_404(project_id)
+    return {"data": get_or_build_subtitle_project(project_id)}
+
+
+@app.put("/api/projects/{project_id}/subtitle-project")
+def save_subtitle_project(project_id: str, payload: SubtitleProjectPayload) -> dict:
+    get_project_or_404(project_id)
+    data = payload.data
+    if not isinstance(data, dict) or not isinstance(data.get("cues"), list):
+        raise HTTPException(status_code=400, detail="字幕工程格式无效，缺少 cues。")
+    cues = []
+    for raw in data["cues"]:
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=400, detail="字幕条目格式无效。")
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="字幕文本不能为空。")
+        try:
+            start_ms = int(raw.get("start_ms", 0))
+            end_ms = int(raw.get("end_ms", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="字幕时间必须是整数毫秒。") from None
+        if start_ms < 0 or end_ms <= start_ms:
+            raise HTTPException(status_code=400, detail="字幕结束时间必须大于开始时间。")
+        cue = dict(raw)
+        cue["text"] = text
+        cue["start_ms"] = start_ms
+        cue["end_ms"] = end_ms
+        cue.setdefault("id", f"cue-{uuid.uuid4()}")
+        cue.setdefault("kind", "speech")
+        cue.setdefault("type", "speech")
+        cue.setdefault("visible", True)
+        cue.setdefault("style", {})
+        cues.append(cue)
+    data["cues"] = cues
+    data.setdefault("version", 1)
+    database.save_subtitle_project(project_id, data)
+    invalidate_rendered_video(project_id)
+    return {"data": data}
+
+
+@app.get("/api/projects/{project_id}/chapters")
+def project_chapters(project_id: str) -> dict:
+    project = get_project_or_404(project_id)
+    data = get_or_build_subtitle_project(project_id)
+    chapters = subtitle_project.build_chapters(
+        data, int(float(project["duration_seconds"]) * 1000)
+    )
+    return {"items": chapters}
+
+
+@app.get("/api/projects/{project_id}/emotion")
+def project_emotion(project_id: str) -> dict:
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        raise HTTPException(status_code=409, detail="请先提取音频，再生成情绪曲线。")
+    return emotion.get_emotion(project_id, AUDIO_DIR / audio_filename)
 
 
 @app.patch("/api/projects/{project_id}/events/{event_id}")
@@ -458,6 +744,7 @@ def update_project_event(
     if not text:
         raise HTTPException(status_code=400, detail="声音事件文本不能为空。")
     updated = database.update_event_text(project_id, event_id, text)
+    sync_project_cue(project_id, event_id, text=text)
     invalidate_rendered_video(project_id)
     return updated
 
@@ -467,9 +754,8 @@ async def request_render_video(
     project_id: str, background_tasks: BackgroundTasks
 ) -> dict:
     project = get_project_or_404(project_id)
-    segments = database.list_segments(project_id)
-    events = database.list_events(project_id)
-    if not transcript.build_export_cues(segments, events):
+    data = get_or_build_subtitle_project(project_id)
+    if not (data.get("cues") or []):
         raise HTTPException(status_code=409, detail="还没有可导出的字幕或声音事件。")
     async with render_lock:
         latest_task = database.get_latest_task(project_id, "render_video")
@@ -483,10 +769,50 @@ async def request_render_video(
     return serialize_project(get_project_or_404(project_id))
 
 
+@app.post("/api/projects/{project_id}/export/{variant}", status_code=202)
+async def request_export_variant(
+    project_id: str, variant: str, background_tasks: BackgroundTasks
+) -> dict:
+    project = get_project_or_404(project_id)
+    info = EXPORT_VARIANTS.get(variant)
+    if info is None:
+        raise HTTPException(status_code=404, detail="未知的导出类型。")
+    data = get_or_build_subtitle_project(project_id)
+    if not (data.get("cues") or []):
+        raise HTTPException(status_code=409, detail="还没有可导出的字幕或声音事件。")
+    if not (VIDEO_DIR / project["video_filename"]).is_file():
+        raise HTTPException(status_code=409, detail="原视频文件不存在，无法导出。")
+    async with render_lock:
+        latest_task = database.get_latest_task(project_id, info["task_type"])
+        if latest_task and latest_task["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="该版本正在导出，请稍候。")
+        task = database.create_task(project_id, info["task_type"])
+    background_tasks.add_task(run_export_variant, task["id"], project_id, variant)
+    logger.info("导出任务已排队：%s (%s)", task["id"], variant)
+    return serialize_project(get_project_or_404(project_id))
+
+
+@app.get("/api/projects/{project_id}/export/{variant}/download")
+def download_export_variant(project_id: str, variant: str) -> FileResponse:
+    get_project_or_404(project_id)
+    path = export_path(project_id, variant)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="该版本还没有导出。")
+    media_type = "application/zip" if variant == "package" else "video/mp4"
+    suffix = "zip" if variant == "package" else "mp4"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=f"shengjian-{project_id[:8]}-{variant}.{suffix}",
+    )
+
+
 @app.get("/api/projects/{project_id}/video-with-subtitles")
 def download_rendered_video(project_id: str) -> FileResponse:
     get_project_or_404(project_id)
-    path = RENDER_DIR / f"{project_id}.mp4"
+    path = RENDER_DIR / f"{project_id}-cinema.mp4"
+    if not path.is_file():
+        path = RENDER_DIR / f"{project_id}.mp4"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="还没有导出字幕视频。")
     return FileResponse(
@@ -538,6 +864,14 @@ def update_project_segment(project_id: str, segment_id: str, payload: SegmentUpd
     if start_ms < 0 or end_ms <= start_ms:
         raise HTTPException(status_code=400, detail="时间范围无效，结束时间必须大于开始时间。")
     updated = database.update_segment(project_id, segment_id, text, start_ms, end_ms)
+    sync_project_cue(
+        project_id,
+        segment_id,
+        text=text,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        kind="singing" if text.strip().startswith("♪") else "speech",
+    )
     invalidate_rendered_video(project_id)
     return updated
 
@@ -552,13 +886,18 @@ def format_srt_timestamp(milliseconds: int) -> str:
 @app.get("/api/projects/{project_id}/subtitles.srt")
 def download_project_subtitles(project_id: str) -> Response:
     get_project_or_404(project_id)
-    segments = database.list_segments(project_id)
-    events = database.list_events(project_id)
-    cues = transcript.build_export_cues(segments, events)
-    if not cues:
+    data = database.get_subtitle_project(project_id)
+    if data and data.get("cues"):
+        content = subtitle_project.build_srt_from_cues(data)
+    else:
+        segments = database.list_segments(project_id)
+        events = database.list_events(project_id)
+        cues = transcript.build_export_cues(segments, events)
+        content = transcript.cues_to_srt(cues) if cues else ""
+    if not content.strip():
         raise HTTPException(status_code=404, detail="还没有字幕，请先进行语音转写或声音事件识别。")
     return Response(
-        content=transcript.cues_to_srt(cues),
+        content=content,
         media_type="application/x-subrip",
         headers={
             "Content-Disposition": f'attachment; filename="shengjian-{project_id[:8]}.srt"'
@@ -569,6 +908,12 @@ def download_project_subtitles(project_id: str) -> Response:
 @app.get("/", include_in_schema=False)
 def index_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/projects/{project_id}/editor", include_in_schema=False)
+def project_editor_page(project_id: str) -> FileResponse:
+    get_project_or_404(project_id)
+    return FileResponse(STATIC_DIR / "editor.html")
 
 
 @app.get("/projects/{project_id}", include_in_schema=False)

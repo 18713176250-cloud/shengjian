@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>声见 · 字幕编辑器</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261206">
+  <link rel="stylesheet" href="/static/editor.css?v=20261206">
+  <script src="/static/editor.js?v=20261206" defer></script>
+</head>
+<body class="editor-body">
+  <header class="editor-header">
+    <div class="editor-brand">
+      <a class="back-link" id="back-link" href="/">← 返回项目</a>
+      <div><p class="eyebrow">SUBTITLE STUDIO</p><h1 id="project-title">字幕编辑器</h1></div>
+    </div>
+    <div class="editor-actions">
+      <span class="save-status" id="save-status">已加载</span>
+      <button class="secondary-button" id="save-button" type="button">保存</button>
+      <button class="secondary-button" id="export-cinema" type="button">导出影院版</button>
+      <button class="secondary-button" id="export-vertical" type="button">导出竖屏版</button>
+      <button class="secondary-button" id="export-subtitle-only" type="button">导出纯字幕版</button>
+      <button class="primary-button" id="export-package" type="button">生成放映包 <span aria-hidden="true">→</span></button>
+    </div>
+  </header>
+
+  <main class="editor-layout">
+    <aside class="editor-side cue-panel">
+      <div class="panel-title-row"><h2>字幕 / 声音事件</h2><span id="cue-count">0</span></div>
+      <input class="editor-input" id="cue-search" type="search" placeholder="搜索字幕或声音事件…">
+      <div class="chip-row" id="kind-filter">
+        <button class="chip active" data-kind="all" type="button">全部</button>
+        <button class="chip" data-kind="speech" type="button">对白</button>
+        <button class="chip" data-kind="sound" type="button">音效</button>
+        <button class="chip" data-kind="music" type="button">音乐</button>
+        <button class="chip" data-kind="singing" type="button">唱歌</button>
+      </div>
+      <div class="cue-actions">
+        <button class="secondary-button" id="add-cue" type="button">+ 添加</button>
+        <button class="secondary-button" id="duplicate-cue" type="button">复制</button>
+        <button class="secondary-button" id="delete-cue" type="button">删除</button>
+      </div>
+      <div class="cue-list" id="cue-list"></div>
+      <div class="cue-actions">
+        <button class="secondary-button" id="export-json" type="button">导出事件 JSON</button>
+        <button class="secondary-button" id="export-csv" type="button">导出事件 CSV</button>
+      </div>
+    </aside>
+
+    <section class="editor-center">
+      <div class="preview-stage">
+        <video id="video" controls playsinline preload="metadata"></video>
+        <div class="subtitle-layer" id="subtitle-layer"></div>
+        <div class="safe-guide horizontal"></div>
+        <div class="safe-guide vertical"></div>
+      </div>
+      <p class="editor-error hidden" id="editor-error" role="alert"></p>
+
+      <div class="timeline-panel">
+        <div class="timeline-toolbar">
+          <span>时间轴</span>
+          <label>缩放 <input id="zoom" type="range" min="20" max="400" value="90"></label>
+          <span id="time-readout">00:00.000</span>
+          <button class="chip" id="add-at-playhead" type="button">在播放头添加字幕</button>
+        </div>
+        <div class="emotion-wrap" id="emotion-wrap">
+          <svg id="emotion-svg" preserveAspectRatio="none"></svg>
+          <span class="emotion-label">声音情绪</span>
+        </div>
+        <div class="timeline-scroll" id="timeline-scroll">
+          <div class="timeline-canvas" id="timeline-canvas">
+            <div class="timeline-ruler" id="timeline-ruler"></div>
+            <div class="timeline-tracks" id="timeline-tracks"></div>
+            <div class="timeline-playhead" id="timeline-playhead"></div>
+          </div>
+        </div>
+      </div>
+      <div class="export-status" id="export-status"></div>
+      <div class="download-links" id="download-links"></div>
+    </section>
+
+    <aside class="editor-side inspector">
+      <details open>
+        <summary>字幕文本</summary>
+        <textarea class="editor-input cue-textarea" id="cue-text" rows="3" placeholder="选择字幕后在这里修改文本"></textarea>
+      </details>
+
+      <details open>
+        <summary>字幕样式</summary>
+        <div class="form-grid">
+          <label>字体<select class="editor-input" id="font-family">
+            <option>Microsoft YaHei</option><option>SimHei</option><option>SimSun</option>
+            <option>Noto Sans SC</option><option>Arial</option>
+          </select></label>
+          <label>字号<input class="editor-input" id="font-size" type="number" min="8" max="200" step="1"></label>
+          <label>文字颜色<input class="editor-input color" id="text-color" type="color"></label>
+          <label>描边颜色<input class="editor-input color" id="outline-color" type="color"></label>
+          <label>描边宽度<input class="editor-input" id="outline-width" type="number" min="0" max="20" step="0.5"></label>
+          <label>背景颜色<input class="editor-input color" id="bg-color" type="color"></label>
+          <label>背景透明度<input class="editor-input" id="bg-opacity" type="number" min="0" max="1" step="0.05"></label>
+          <label>对齐<select class="editor-input" id="align"><option value="left">左</option><option value="center" selected>中</option><option value="right">右</option></select></label>
+          <label>水平位置<input class="editor-input" id="pos-x" type="number" min="0" max="1" step="0.01"></label>
+          <label>垂直位置<input class="editor-input" id="pos-y" type="number" min="0" max="1" step="0.01"></label>
+        </div>
+        <label class="check-row"><input type="checkbox" id="bold"> 粗体</label>
+      </details>
+
+      <details open>
+        <summary>时间范围（毫秒 / 帧）</summary>
+        <div class="form-grid">
+          <label>开始<input class="editor-input" id="start-ms" type="number" min="0" step="10"></label>
+          <label>结束<input class="editor-input" id="end-ms" type="number" min="0" step="10"></label>
+        </div>
+        <p class="frame-info" id="frame-info">—</p>
+      </details>
+
+      <details open>
+        <summary>主题</summary>
+        <div class="form-grid">
+          <label>主题<select class="editor-input" id="theme-select"></select></label>
+        </div>
+        <button class="secondary-button full" id="apply-theme" type="button">应用主题到全部字幕</button>
+      </details>
+
+      <details open>
+        <summary>声音情绪曲线</summary>
+        <label class="check-row"><input type="checkbox" id="emotion-visible"> 显示情绪曲线</label>
+        <div class="form-grid">
+          <label>颜色<input class="editor-input color" id="emotion-color" type="color"></label>
+          <label>高度<input class="editor-input" id="emotion-height" type="number" min="20" max="200" step="1"></label>
+          <label>位置<select class="editor-input" id="emotion-position"><option value="bottom">时间轴下方</option><option value="top">时间轴上方</option></select></label>
+        </div>
+      </details>
+
+      <details open>
+        <summary>声音章节</summary>
+        <div class="chapter-list" id="chapter-list"></div>
+      </details>
+
+      <details>
+        <summary>自定义声效词典</summary>
+        <div class="lexicon-form">
+          <input class="editor-input" id="lexicon-label" placeholder="原标签，如 敲门声">
+          <input class="editor-input" id="lexicon-replacement" placeholder="替换为，如 邻居敲门">
+          <button class="secondary-button" id="lexicon-add" type="button">添加</button>
+        </div>
+        <div class="lexicon-list" id="lexicon-list"></div>
+        <button class="secondary-button full" id="apply-lexicon" type="button">应用到当前字幕</button>
+      </details>
+    </aside>
+  </main>
+</body>
+</html>

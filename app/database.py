@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -91,8 +92,27 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_audio_events_project_seq
             ON audio_events(project_id, seq);
+
+            CREATE TABLE IF NOT EXISTS subtitle_projects (
+                project_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS sound_lexicon (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL UNIQUE,
+                replacement TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             """
         )
+        project_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(projects)")
+        }
+        if "fps" not in project_columns:
+            connection.execute("ALTER TABLE projects ADD COLUMN fps REAL DEFAULT 30")
         event_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(audio_events)")
         }
@@ -111,6 +131,7 @@ def create_project(
     width: int,
     height: int,
     file_size: int,
+    fps: float = 30.0,
 ) -> dict[str, Any]:
     project_id = str(uuid.uuid4())
     timestamp = utc_now()
@@ -119,8 +140,8 @@ def create_project(
             """
             INSERT INTO projects (
                 id, original_filename, video_filename, duration_seconds,
-                width, height, file_size, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?)
+                width, height, file_size, status, fps, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)
             """,
             (
                 project_id,
@@ -130,6 +151,7 @@ def create_project(
                 width,
                 height,
                 file_size,
+                fps,
                 timestamp,
                 timestamp,
             ),
@@ -502,6 +524,10 @@ def recover_interrupted_tasks() -> int:
         "transcribe": "服务重启导致转写任务中断，请重新转写。",
         "detect_events": "服务重启导致声音事件识别任务中断，请重新识别。",
         "render_video": "服务重启导致字幕视频导出中断，请重新导出。",
+        "render_cinema": "服务重启导致影院版导出中断，请重新导出。",
+        "render_vertical": "服务重启导致竖屏版导出中断，请重新导出。",
+        "render_subtitle_only": "服务重启导致纯字幕版导出中断，请重新导出。",
+        "export_package": "服务重启导致放映包生成中断，请重新生成。",
     }
     with connect() as connection:
         interrupted = connection.execute(
@@ -537,3 +563,76 @@ def recover_interrupted_tasks() -> int:
                     (message, timestamp, task["project_id"]),
                 )
     return len(interrupted)
+
+
+def get_subtitle_project(project_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT data FROM subtitle_projects WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        return json.loads(row["data"])
+    except json.JSONDecodeError:
+        return None
+
+
+def save_subtitle_project(project_id: str, data: dict[str, Any]) -> dict[str, Any]:
+    payload = json.dumps(data, ensure_ascii=False)
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO subtitle_projects (project_id, data, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(project_id) DO UPDATE SET
+                data = excluded.data, updated_at = excluded.updated_at
+            """,
+            (project_id, payload, utc_now()),
+        )
+    return data
+
+
+def delete_subtitle_project(project_id: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM subtitle_projects WHERE project_id = ?", (project_id,)
+        )
+
+
+def list_lexicon() -> list[dict[str, Any]]:
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT * FROM sound_lexicon ORDER BY label"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def upsert_lexicon(label: str, replacement: str) -> dict[str, Any]:
+    timestamp = utc_now()
+    with connect() as connection:
+        existing = connection.execute(
+            "SELECT id FROM sound_lexicon WHERE label = ?", (label,)
+        ).fetchone()
+        if existing:
+            connection.execute(
+                "UPDATE sound_lexicon SET replacement = ? WHERE label = ?",
+                (replacement, label),
+            )
+            lexicon_id = existing["id"]
+        else:
+            lexicon_id = str(uuid.uuid4())
+            connection.execute(
+                """
+                INSERT INTO sound_lexicon (id, label, replacement, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (lexicon_id, label, replacement, timestamp),
+            )
+    return {"id": lexicon_id, "label": label, "replacement": replacement}
+
+
+def delete_lexicon(lexicon_id: str) -> None:
+    with connect() as connection:
+        connection.execute("DELETE FROM sound_lexicon WHERE id = ?", (lexicon_id,))

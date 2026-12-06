@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>声见 · 无障碍放映包</title>
+<style>
+:root{--ink:#172033;--muted:#5c6b82;--line:#dce4ef;--blue:#1358e8;--bg:#f4f7fb;--card:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif}
+header{padding:20px 28px;background:linear-gradient(135deg,#0f1b33,#17284d);color:#fff}
+header h1{margin:0;font-size:clamp(20px,3vw,30px)}
+header p{margin:8px 0 0;color:#c8d6ee;font-size:13px}
+main{max-width:1280px;margin:0 auto;padding:22px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px}
+.stage{position:relative;background:#05070a;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px rgba(16,28,48,.18)}
+video{display:block;width:100%;max-height:72vh;aspect-ratio:16/9;background:#05070a}
+.subtitle{position:absolute;left:50%;top:87%;max-width:90%;transform:translate(-50%,-50%);padding:6px 12px;border-radius:8px;font-weight:700;line-height:1.45;text-align:center;white-space:pre-wrap;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.9)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
+.toolbar input[type=search]{flex:1;min-width:160px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff}
+button,select,.chip{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 10px;font:inherit;font-size:12px;color:var(--ink);cursor:pointer}
+button:hover,.chip:hover{border-color:#a9b8cf}
+.chip.active{background:#e7efff;border-color:#7fa4ff;color:#1142b8}
+.toggles{display:flex;gap:12px;font-size:12px;color:var(--muted);align-items:center;flex-wrap:wrap}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:16px}
+.panel h2{margin:0 0 10px;font-size:14px}
+.timeline{position:relative;height:84px;border-radius:10px;background:#eaf0f8;overflow:hidden}
+.block{position:absolute;top:25px;height:30px;border-radius:6px;opacity:.85;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;line-height:30px;padding:0 5px;color:#10203a}
+.block.speech{background:#9ec5ff}
+.block.sound{background:#7fd7e8}
+.block.music{background:#f6d27a}
+.block.singing{background:#c9a7f0}
+.playhead{position:absolute;top:0;bottom:0;width:2px;background:#e11d48;pointer-events:none}
+.emotion{position:relative;height:60px;margin-top:8px;border-radius:8px;background:#f6f9fd;overflow:hidden}
+.emotion.top{order:0;margin-top:0;margin-bottom:8px}
+.emotion.top{order:-1}
+.emotion svg{display:block;width:100%;height:100%}
+.timeline-wrap{position:relative;display:flex;flex-direction:column}
+.timeline{order:1}
+.emotion{order:2}
+.side .item{padding:8px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;font-size:12px;background:#fff}
+.side .item:hover{border-color:#9db5da;background:#f8fbff}
+.item .time{color:var(--muted);font-family:Consolas,monospace;font-size:10px;margin-right:6px}
+.badge{display:inline-block;padding:2px 6px;border-radius:5px;font-size:10px;font-weight:700;margin-right:4px}
+.badge.speech{background:#e7efff;color:#1142b8}.badge.sound{background:#e2f7fb;color:#08708c}.badge.music{background:#fff3d4;color:#8a5b00}.badge.singing{background:#f2e8ff;color:#6830a8}
+.chip-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.meta{font-size:12px;color:var(--muted);margin-top:8px}
+@media(max-width:900px){main{grid-template-columns:1fr}header{padding:16px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">声见 · 无障碍放映包</h1>
+  <p>视频、字幕和声音事件在同一页；可按事件筛选、搜索、跳转与切换主题。</p>
+</header>
+<main>
+  <div>
+    <div class="stage">
+      <video id="video" controls playsinline preload="metadata" src="video.mp4"></video>
+      <div class="subtitle" id="subtitle"></div>
+    </div>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="搜索字幕或声音事件…">
+      <label class="toggles"><input type="checkbox" id="showMusic" checked>背景音乐标记</label>
+      <label class="toggles"><input type="checkbox" id="showSinging" checked>唱歌标记</label>
+      <label class="toggles">主题 <select id="theme"></select></label>
+      <label class="toggles">字号 <input id="fontScale" type="range" min="0.7" max="1.8" step="0.1" value="1"></label>
+    </div>
+    <div class="panel">
+      <h2>声音时间轴</h2>
+      <div class="chip-row" id="kindFilters"></div>
+      <div class="timeline-wrap">
+        <div class="emotion" id="emotionBar"><svg id="emotionSvg" preserveAspectRatio="none"></svg></div>
+        <div class="timeline" id="timeline"><div class="playhead" id="playhead"></div></div>
+      </div>
+      <div class="meta" id="meta"></div>
+    </div>
+  </div>
+  <aside class="side">
+    <div class="panel"><h2>声音章节</h2><div id="chapters"></div></div>
+    <div class="panel"><h2>搜索结果 / 声音索引</h2><div id="results"></div></div>
+  </aside>
+</main>
+<script>
+const DATA = __SHENGJIAN_DATA__;
+const video = document.getElementById('video');
+const subtitle = document.getElementById('subtitle');
+const timeline = document.getElementById('timeline');
+const playhead = document.getElementById('playhead');
+const emotionSvg = document.getElementById('emotionSvg');
+const emotionBar = document.getElementById('emotionBar');
+let fontScale = 1;
+let activeKind = 'all';
+let activeTheme = DATA.theme || 'cinema';
+const kindLabels = {speech:'对白', sound:'音效', music:'音乐', singing:'唱歌'};
+
+document.getElementById('title').textContent = DATA.title + ' · 无障碍放映包';
+document.getElementById('theme').innerHTML = Object.entries(DATA.themes || {}).map(([key, theme]) =>
+  `<option value="${key}" ${key === activeTheme ? 'selected' : ''}>${theme.label || key}</option>`).join('');
+
+function hexToRgba(hex, opacity) {
+  const text = (hex || '#000000').replace('#','');
+  const full = text.length === 3 ? text.split('').map(c => c + c).join('') : text;
+  const r = parseInt(full.slice(0,2),16), g = parseInt(full.slice(2,4),16), b = parseInt(full.slice(4,6),16);
+  return `rgba(${r},${g},${b},${opacity})`;
+}
+function mergedStyle(cue) {
+  const theme = (DATA.themes || {})[activeTheme] || {};
+  const style = Object.assign({}, theme.default_style || DATA.default_style || {});
+  Object.assign(style, (theme.kind_styles || DATA.kind_styles || {})[cue.kind] || {});
+  Object.assign(style, cue.style || {});
+  return style;
+}
+function allowed(cue) {
+  if (cue.visible === false) return false;
+  if (cue.kind === 'music' && !document.getElementById('showMusic').checked) return false;
+  if (cue.kind === 'singing' && !document.getElementById('showSinging').checked) return false;
+  return true;
+}
+function activeCues(timeMs) {
+  return (DATA.cues || []).filter(c => allowed(c) && timeMs >= c.start_ms && timeMs <= c.end_ms);
+}
+function renderSubtitle() {
+  const timeMs = video.currentTime * 1000;
+  const cues = activeCues(timeMs);
+  if (!cues.length) { subtitle.textContent = ''; subtitle.style.display = 'none'; return; }
+  const speech = cues.filter(c => c.type === 'speech');
+  const events = cues.filter(c => c.type === 'event');
+  const parts = speech.map(c => c.text);
+  for (const event of events) if (!parts.some(p => p.includes(event.text))) parts.push(event.text);
+  const primary = speech[0] || cues[0];
+  const style = mergedStyle(primary);
+  const width = video.clientWidth || 1;
+  const scale = width / ((DATA.canvas && DATA.canvas.width) || 1920);
+  subtitle.textContent = parts.join(' ');
+  subtitle.style.display = 'block';
+  subtitle.style.left = (Number(style.x || 0.5) * 100) + '%';
+  subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';
+  subtitle.style.maxWidth = (Number(style.max_width || 0.9) * 100) + '%';
+  subtitle.style.fontSize = Math.max(12, Number(style.font_size || 44) * scale * fontScale) + 'px';
+  subtitle.style.color = style.color || '#fff';
+  subtitle.style.background = Number(style.background_opacity || 0) > 0
+    ? hexToRgba(style.background_color || '#000', Number(style.background_opacity)) : 'transparent';
+  const outline = Number(style.outline_width || 0);
+  subtitle.style.textShadow = outline > 0 ? `0 0 ${outline * 2}px ${style.outline_color || '#000'}, 1px 1px 2px ${style.outline_color || '#000'}` : 'none';
+}
+function renderTimeline() {
+  timeline.querySelectorAll('.block').forEach(node => node.remove());
+  const duration = Math.max(1, (DATA.duration_ms || (video.duration || 0) * 1000));
+  for (const cue of DATA.cues || []) {
+    if (!allowed(cue)) continue;
+    if (activeKind !== 'all' && cue.kind !== activeKind) continue;
+    const block = document.createElement('div');
+    block.className = 'block ' + cue.kind;
+    block.style.left = (cue.start_ms / duration * 100) + '%';
+    block.style.width = Math.max(0.6, (cue.end_ms - cue.start_ms) / duration * 100) + '%';
+    block.title = `${formatTime(cue.start_ms)} → ${formatTime(cue.end_ms)}  ${cue.text}`;
+    block.textContent = cue.text.replace(/[♪\[\]（）]/g, '').slice(0, 12);
+    block.addEventListener('click', event => { event.stopPropagation(); video.currentTime = cue.start_ms / 1000; video.play().catch(()=>{}); });
+    timeline.appendChild(block);
+  }
+}
+function renderEmotion() {
+  const config = DATA.emotion || {};
+  if (!config.visible || !(config.points || []).length) { emotionBar.style.display = 'none'; return; }
+  emotionBar.style.display = 'block';
+  emotionBar.style.height = Math.max(20, Number(config.height || 60)) + 'px';
+  emotionBar.classList.toggle('top', config.position === 'top');
+  const points = config.points;
+  const duration = Math.max(1, DATA.duration_ms || (video.duration || 0) * 1000);
+  const maxT = Math.max(duration, points[points.length - 1].t_ms || 1);
+  const w = 1000, h = 100;
+  let path = `M0 ${h}`;
+  for (const point of points) {
+    const x = (point.t_ms / maxT) * w;
+    const y = h - Math.max(0, Math.min(1, point.value)) * (h - 8);
+    path += ` L${x.toFixed(1)} ${y.toFixed(1)}`;
+  }
+  path += ` L${w} ${h} Z`;
+  emotionSvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  emotionSvg.innerHTML = `<path d="${path}" fill="${config.color || '#2F80ED'}" opacity="0.35"></path>`;
+}
+function renderChapters() {
+  const box = document.getElementById('chapters');
+  box.innerHTML = '';
+  for (const chapter of DATA.chapters || []) {
+    const item = document.createElement('div');
+    item.className = 'item';
+    item.innerHTML = `<span class="time">${formatTime(chapter.start_ms)}</span>${chapter.title}`;
+    item.addEventListener('click', () => { video.currentTime = chapter.start_ms / 1000; video.play().catch(()=>{}); });
+    box.appendChild(item);
+  }
+}
+function renderResults() {
+  const query = document.getElementById('search').value.trim().toLowerCase();
+  const box = document.getElementById('results');
+  box.innerHTML = '';
+  const items = (DATA.cues || []).filter(cue => {
+    if (!allowed(cue)) return false;
+    if (activeKind !== 'all' && cue.kind !== activeKind) return false;
+    return !query || cue.text.toLowerCase().includes(query);
+  });
+  document.getElementById('meta').textContent = `共 ${items.length} 条匹配 · ${DATA.cues.length} 条字幕/事件`;
+  items.slice(0, 80).forEach(cue => {
+    const item = document.createElement('div');
+    item.className = 'item';
+    item.innerHTML = `<span class="badge ${cue.kind}">${kindLabels[cue.kind] || cue.kind}</span><span class="time">${formatTime(cue.start_ms)}</span>${cue.text}`;
+    item.addEventListener('click', () => { video.currentTime = cue.start_ms / 1000; video.play().catch(()=>{}); });
+    box.appendChild(item);
+  });
+}
+function formatTime(ms) {
+  const total = Math.max(0, Math.round(ms));
+  const minutes = Math.floor(total / 60000), seconds = Math.floor((total % 60000) / 1000);
+  return `${String(minutes).padStart(2,'0')}:${String(seconds).padStart(2,'0')}`;
+}
+function updatePlayhead() {
+  const duration = Math.max(1, (DATA.duration_ms || (video.duration || 0) * 1000));
+  playhead.style.left = ((video.currentTime * 1000) / duration * 100) + '%';
+  renderSubtitle();
+}
+function buildFilters() {
+  const box = document.getElementById('kindFilters');
+  const options = [['all','全部'],['speech','对白'],['sound','音效'],['music','音乐'],['singing','唱歌']];
+  box.innerHTML = '';
+  for (const [value,label] of options) {
+    const chip = document.createElement('button');
+    chip.className = 'chip' + (activeKind === value ? ' active' : '');
+    chip.textContent = label;
+    chip.addEventListener('click', () => { activeKind = value; buildFilters(); renderTimeline(); renderResults(); });
+    box.appendChild(chip);
+  }
+}
+document.getElementById('search').addEventListener('input', renderResults);
+document.getElementById('theme').addEventListener('change', event => { activeTheme = event.target.value; renderSubtitle(); });
+document.getElementById('fontScale').addEventListener('input', event => { fontScale = Number(event.target.value); renderSubtitle(); });
+document.getElementById('showMusic').addEventListener('change', () => { renderTimeline(); renderResults(); renderSubtitle(); });
+document.getElementById('showSinging').addEventListener('change', () => { renderTimeline(); renderResults(); renderSubtitle(); });
+timeline.addEventListener('click', event => {
+  const rect = timeline.getBoundingClientRect();
+  const ratio = (event.clientX - rect.left) / rect.width;
+  const duration = (DATA.duration_ms || (video.duration || 0) * 1000);
+  video.currentTime = Math.max(0, Math.min(1, ratio)) * duration / 1000;
+});
+video.addEventListener('timeupdate', updatePlayhead);
+video.addEventListener('loadedmetadata', () => { updatePlayhead(); renderTimeline(); });
+window.addEventListener('resize', renderSubtitle);
+window.addEventListener('keydown', event => {
+  if (event.code === 'Space') { event.preventDefault(); video.paused ? video.play() : video.pause(); }
+  if (event.code === 'ArrowRight') video.currentTime = Math.min(video.duration || 0, video.currentTime + 5);
+  if (event.code === 'ArrowLeft') video.currentTime = Math.max(0, video.currentTime - 5);
+});
+buildFilters();
+renderTimeline();
+renderEmotion();
+renderChapters();
+renderResults();
+updatePlayhead();
+</script>
+</body>
+</html>

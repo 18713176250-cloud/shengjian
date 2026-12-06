@@ -124,6 +124,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 .back-link { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 26px; color: var(--muted); font-size: 13px; }
 .back-link:hover { color: var(--blue); }
 .project-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 25px; }
+.project-title-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .project-title-row .eyebrow { margin-bottom: 9px; }
 .project-title-row h1 { max-width: 750px; margin: 0; overflow-wrap: anywhere; font-size: clamp(24px, 3vw, 34px); line-height: 1.35; letter-spacing: -.04em; }
 .project-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .75fr); gap: 24px; align-items: start; }

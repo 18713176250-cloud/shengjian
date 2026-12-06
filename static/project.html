@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="声见本地视频项目：预览视频、提取音频并生成可校对字幕。">
   <title>项目详情 · 声见</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261204">
-  <script src="/static/project.js?v=20261204" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261206">
+  <script src="/static/project.js?v=20261206" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -26,10 +26,13 @@
     <p class="message error-message hidden" id="page-error" role="alert"></p>
 
     <div id="project-content" class="hidden">
-      <div class="project-title-row">
-        <div><p class="eyebrow">LOCAL VIDEO PROJECT</p><h1 id="project-name"></h1></div>
-        <span id="project-status"></span>
-      </div>
+        <div class="project-title-row">
+          <div><p class="eyebrow">LOCAL VIDEO PROJECT</p><h1 id="project-name"></h1></div>
+          <div class="project-title-actions">
+            <span id="project-status"></span>
+            <a class="secondary-button" id="editor-link-top" href="#">字幕编辑器</a>
+          </div>
+        </div>
 
       <div class="project-layout">
         <section class="video-panel" aria-label="视频预览">
@@ -90,6 +93,7 @@
         <div class="subtitle-heading">
           <div><p class="eyebrow">SUBTITLES</p><h2 id="subtitle-title">字幕校对</h2></div>
           <div class="subtitle-actions">
+            <a class="secondary-button" id="editor-link" href="#">字幕编辑器</a>
             <a class="secondary-button" id="srt-download" href="#" download>导出 SRT</a>
             <button class="primary-button" id="render-button" type="button">导出字幕视频 <span aria-hidden="true">→</span></button>
             <a class="secondary-button hidden" id="rendered-download" href="#" download>下载字幕视频</a>
