@@ -14,7 +14,22 @@ header p{margin:8px 0 0;color:#c8d6ee;font-size:13px}
 main{max-width:1280px;margin:0 auto;padding:22px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px}
 .stage{position:relative;background:#05070a;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px rgba(16,28,48,.18)}
 video{display:block;width:100%;max-height:72vh;aspect-ratio:16/9;background:#05070a}
-.subtitle{position:absolute;left:50%;top:87%;max-width:90%;transform:translate(-50%,-50%);padding:6px 12px;border-radius:8px;font-weight:700;line-height:1.45;text-align:center;white-space:pre-wrap;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.9)}
+.subtitle{position:absolute;left:50%;top:87%;max-width:90%;transform:translate(-50%,-50%);padding:6px 12px;border-radius:8px;font-weight:700;line-height:1.4;text-align:center;white-space:pre-wrap;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.9)}
+.event-label{position:absolute;left:50%;top:78%;max-width:90%;transform:translate(-50%,-50%);padding:5px 12px;border-radius:999px;background:rgba(4,8,16,.74);color:#9be7ff;font-weight:700;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.35);backdrop-filter:blur(6px)}
+.event-label.solo{padding:8px 16px;border:1px solid rgba(255,255,255,.2)}
+.emotion-orb{
+  position:absolute;right:16px;bottom:16px;z-index:5;
+  width:104px;height:104px;display:grid;place-items:center;
+  pointer-events:none;filter:drop-shadow(0 6px 16px rgba(0,0,0,.45));
+}
+.emotion-orb .orb-dial{position:absolute;inset:0;width:100%;height:100%}
+.emotion-orb .orb-dial line{stroke-linecap:round}
+.emotion-orb .orb-center{position:relative;display:flex;flex-direction:column;align-items:center;gap:1px}
+.emotion-orb .orb-mood{
+  font-size:13px;font-weight:700;letter-spacing:1px;color:#fff;
+  text-shadow:0 1px 3px rgba(0,0,0,.7);
+}
+.emotion-orb .orb-value{color:rgba(255,255,255,.78);font:600 10px Consolas,monospace}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0}
 .toolbar input[type=search]{flex:1;min-width:160px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff}
 button,select,.chip{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 10px;font:inherit;font-size:12px;color:var(--ink);cursor:pointer}
@@ -55,8 +70,19 @@ button:hover,.chip:hover{border-color:#a9b8cf}
 <main>
   <div>
     <div class="stage">
-      <video id="video" controls playsinline preload="metadata" src="video.mp4"></video>
+      <video id="video" controls playsinline preload="metadata"></video>
+      <div class="event-label" id="eventLabel"></div>
       <div class="subtitle" id="subtitle"></div>
+      <div class="emotion-orb" id="emotionOrb" aria-hidden="true">
+        <svg class="orb-dial" viewBox="0 0 120 120">
+          <g id="orbTicks"></g>
+          <g id="orbWave"></g>
+        </svg>
+        <div class="orb-center">
+          <span class="orb-mood" id="orbMood">平静</span>
+          <span class="orb-value" id="orbValue">0%</span>
+        </div>
+      </div>
     </div>
     <div class="toolbar">
       <input id="search" type="search" placeholder="搜索字幕或声音事件…">
@@ -83,6 +109,7 @@ button:hover,.chip:hover{border-color:#a9b8cf}
 <script>
 const DATA = __SHENGJIAN_DATA__;
 const video = document.getElementById('video');
+if (DATA.video) video.src = DATA.video;
 const subtitle = document.getElementById('subtitle');
 const timeline = document.getElementById('timeline');
 const playhead = document.getElementById('playhead');
@@ -92,6 +119,62 @@ let fontScale = 1;
 let activeKind = 'all';
 let activeTheme = DATA.theme || 'cinema';
 const kindLabels = {speech:'对白', sound:'音效', music:'音乐', singing:'唱歌'};
+const EVENT_DISPLAY_MS = 4000;
+const EVENT_LONG_MS = 8000;
+const TWO_LINE_BREAKS = new Set('，。！？；：、,.!?;:'.split(''));
+
+function speechStarts() {
+  return (DATA.cues || [])
+    .filter(cue => cue.type === 'speech' && cue.visible !== false)
+    .map(cue => Number(cue.start_ms))
+    .sort((a, b) => a - b);
+}
+
+function cueDisplayWindows(cue, starts) {
+  const start = Number(cue.start_ms);
+  const end = Number(cue.end_ms);
+  if (end <= start) return [];
+  if (cue.type !== 'event') return [[start, end]];
+  const firstWindowEnd = windowStart => {
+    let windowEnd = Math.min(end, windowStart + EVENT_DISPLAY_MS);
+    const next = starts.find(value => value > windowStart + 300);
+    if (next !== undefined && next < windowEnd) windowEnd = next;
+    return Math.max(windowStart + 1, windowEnd);
+  };
+  if (end - start <= EVENT_LONG_MS) return [[start, firstWindowEnd(start)]];
+  const first = [start, firstWindowEnd(start)];
+  const tailStart = Math.max(first[1], end - EVENT_DISPLAY_MS);
+  const second = [tailStart, end];
+  return second[1] > second[0] && second[0] >= first[1] ? [first, second] : [first];
+}
+
+function wrapTwoLines(text) {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  if (value.includes('\n')) return value.split('\n').slice(0, 2).join('\n');
+  if (value.length <= 18) return value;
+  const middle = value.length / 2;
+  const punct = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (TWO_LINE_BREAKS.has(value[index]) && index + 1 >= 2 && index + 1 <= value.length - 2) {
+      punct.push(index + 1);
+    }
+  }
+  const spaces = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === ' ' && index >= 2 && index <= value.length - 2) spaces.push(index);
+  }
+  const nearest = list => list.reduce((best, item) => (
+    Math.abs(item - middle) < Math.abs(best - middle) ? item : best
+  ));
+  if (spaces.length && (!punct.length || Math.abs(nearest(spaces) - middle) < Math.abs(nearest(punct) - middle))) {
+    const cut = nearest(spaces);
+    return value.slice(0, cut).trim() + '\n' + value.slice(cut + 1).trim();
+  }
+  let cut = punct.length ? nearest(punct) : Math.round(middle);
+  cut = Math.max(2, Math.min(value.length - 2, cut));
+  return value.slice(0, cut).trim() + '\n' + value.slice(cut).trim();
+}
 
 document.getElementById('title').textContent = DATA.title + ' · 无障碍放映包';
 document.getElementById('theme').innerHTML = Object.entries(DATA.themes || {}).map(([key, theme]) =>
@@ -121,27 +204,60 @@ function activeCues(timeMs) {
 }
 function renderSubtitle() {
   const timeMs = video.currentTime * 1000;
-  const cues = activeCues(timeMs);
-  if (!cues.length) { subtitle.textContent = ''; subtitle.style.display = 'none'; return; }
-  const speech = cues.filter(c => c.type === 'speech');
-  const events = cues.filter(c => c.type === 'event');
-  const parts = speech.map(c => c.text);
-  for (const event of events) if (!parts.some(p => p.includes(event.text))) parts.push(event.text);
-  const primary = speech[0] || cues[0];
-  const style = mergedStyle(primary);
+  const starts = speechStarts();
+  const active = (DATA.cues || []).filter(cue =>
+    allowed(cue) && cueDisplayWindows(cue, starts).some(([start, end]) => timeMs >= start && timeMs <= end)
+  );
+  const speech = active.filter(cue => cue.type !== 'event');
+  const events = active.filter(cue => cue.type === 'event');
+  const eventLabel = document.getElementById('eventLabel');
   const width = video.clientWidth || 1;
   const scale = width / ((DATA.canvas && DATA.canvas.width) || 1920);
-  subtitle.textContent = parts.join(' ');
-  subtitle.style.display = 'block';
-  subtitle.style.left = (Number(style.x || 0.5) * 100) + '%';
-  subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';
-  subtitle.style.maxWidth = (Number(style.max_width || 0.9) * 100) + '%';
-  subtitle.style.fontSize = Math.max(12, Number(style.font_size || 44) * scale * fontScale) + 'px';
-  subtitle.style.color = style.color || '#fff';
-  subtitle.style.background = Number(style.background_opacity || 0) > 0
-    ? hexToRgba(style.background_color || '#000', Number(style.background_opacity)) : 'transparent';
-  const outline = Number(style.outline_width || 0);
-  subtitle.style.textShadow = outline > 0 ? `0 0 ${outline * 2}px ${style.outline_color || '#000'}, 1px 1px 2px ${style.outline_color || '#000'}` : 'none';
+
+  if (speech.length) {
+    const style = mergedStyle(speech[0]);
+    subtitle.textContent = wrapTwoLines(speech.map(cue => cue.text).join(' '));
+    subtitle.style.display = 'block';
+    subtitle.style.left = (Number(style.x || 0.5) * 100) + '%';
+    subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';
+    const rawMaxWidth = Number(style.max_width || 0.94);
+    subtitle.style.maxWidth = Math.min(0.98, Math.max(0.94, rawMaxWidth)) * 100 + '%';
+    subtitle.style.fontSize = Math.max(12, Number(style.font_size || 44) * scale * fontScale) + 'px';
+    subtitle.style.color = style.color || '#fff';
+    subtitle.style.background = Number(style.background_opacity || 0) > 0
+      ? hexToRgba(style.background_color || '#000', Number(style.background_opacity)) : 'transparent';
+    const outline = Number(style.outline_width || 0);
+    subtitle.style.textShadow = outline > 0
+      ? `0 0 ${outline * 2}px ${style.outline_color || '#000'}, 1px 1px 2px ${style.outline_color || '#000'}`
+      : 'none';
+  } else {
+    subtitle.textContent = '';
+    subtitle.style.display = 'none';
+  }
+
+  if (!events.length) {
+    eventLabel.textContent = '';
+    eventLabel.style.display = 'none';
+    return;
+  }
+  const eventStyle = mergedStyle(events[0]);
+  const texts = events.map(cue => cue.text).filter((text, index, list) => list.indexOf(text) === index);
+  eventLabel.textContent = texts.join(' · ');
+  eventLabel.className = 'event-label' + (speech.length ? '' : ' solo');
+  eventLabel.style.display = 'block';
+  eventLabel.style.left = (Number(eventStyle.x || 0.5) * 100) + '%';
+  const y = Number(eventStyle.y || 0.87);
+  eventLabel.style.top = (speech.length ? Math.max(0.06, y - 0.09) : y) * 100 + '%';
+  eventLabel.style.maxWidth = (Number(eventStyle.max_width || 0.9) * 100) + '%';
+  eventLabel.style.fontSize = Math.max(
+    12,
+    Number(eventStyle.font_size || 44) * scale * fontScale * (speech.length ? 0.78 : 1)
+  ) + 'px';
+  eventLabel.style.color = eventStyle.color || '#9be7ff';
+  eventLabel.style.background = hexToRgba(
+    eventStyle.background_color || '#000',
+    speech.length ? Math.max(0.55, Number(eventStyle.background_opacity || 0)) : 0.72
+  );
 }
 function renderTimeline() {
   timeline.querySelectorAll('.block').forEach(node => node.remove());
@@ -178,6 +294,100 @@ function renderEmotion() {
   path += ` L${w} ${h} Z`;
   emotionSvg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   emotionSvg.innerHTML = `<path d="${path}" fill="${config.color || '#2F80ED'}" opacity="0.35"></path>`;
+}
+function emotionValueAt(ms) {
+  const points = (DATA.emotion && DATA.emotion.points) || [];
+  if (!points.length) return 0;
+  if (ms <= points[0].t_ms) return Number(points[0].value) || 0;
+  const last = points[points.length - 1];
+  if (ms >= last.t_ms) return Number(last.value) || 0;
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].t_ms <= ms) lo = mid;
+    else hi = mid;
+  }
+  const a = points[lo];
+  const b = points[hi];
+  const span = (b.t_ms - a.t_ms) || 1;
+  const ratio = (ms - a.t_ms) / span;
+  const va = Number(a.value) || 0;
+  const vb = Number(b.value) || 0;
+  return va + (vb - va) * ratio;
+}
+function emotionColorAt(value) {
+  if (value >= 0.8) return '#ff4136';
+  if (value >= 0.62) return '#b06bff';
+  if (value >= 0.45) return '#38bdf8';
+  return 'rgba(255,255,255,.28)';
+}
+const ORB_TICKS = 60;
+let orbDialReady = false;
+function initOrbDial() {
+  const ticks = document.getElementById('orbTicks');
+  const wave = document.getElementById('orbWave');
+  if (!ticks || !wave || orbDialReady) return;
+  const lines = [];
+  for (let i = 0; i < ORB_TICKS; i += 1) {
+    const angle = (i / ORB_TICKS) * Math.PI * 2 - Math.PI / 2;
+    const x1 = (60 + Math.cos(angle) * 44).toFixed(1);
+    const y1 = (60 + Math.sin(angle) * 44).toFixed(1);
+    const x2 = (60 + Math.cos(angle) * 51).toFixed(1);
+    const y2 = (60 + Math.sin(angle) * 51).toFixed(1);
+    lines.push(
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ` +
+        `stroke="rgba(255,255,255,.22)" stroke-width="3" stroke-linecap="round"></line>`
+    );
+  }
+  ticks.innerHTML = lines.join('');
+  const bars = [];
+  for (let i = 0; i < 13; i += 1) {
+    bars.push(
+      `<rect x="${42 + i * 3}" y="84" width="2" height="4" rx="1" ` +
+        `fill="rgba(255,255,255,.55)"></rect>`
+    );
+  }
+  wave.innerHTML = bars.join('');
+  orbDialReady = true;
+}
+function emotionMoodAt(value) {
+  if (value >= 0.8) return '激动';
+  if (value >= 0.62) return '紧张';
+  if (value >= 0.45) return '活跃';
+  return '平静';
+}
+function renderEmotionOrb() {
+  const orb = document.getElementById('emotionOrb');
+  if (!orb) return;
+  const points = (DATA.emotion && DATA.emotion.points) || [];
+  const enabled = DATA.emotion && DATA.emotion.visible !== false && points.length > 0;
+  orb.style.display = enabled ? 'grid' : 'none';
+  if (!enabled) return;
+  initOrbDial();
+  const value = Math.max(0, Math.min(1, emotionValueAt(video.currentTime * 1000)));
+  const color = emotionColorAt(value);
+  const neutral = color === 'rgba(255,255,255,.28)';
+  const lit = Math.round(value * ORB_TICKS);
+  const ticks = document.querySelectorAll('#orbTicks line');
+  for (let index = 0; index < ticks.length; index += 1) {
+    ticks[index].setAttribute('stroke', index < lit ? color : 'rgba(255,255,255,.22)');
+  }
+  const mood = document.getElementById('orbMood');
+  if (mood) {
+    mood.textContent = emotionMoodAt(value);
+    mood.style.color = neutral ? '#ffffff' : color;
+  }
+  const label = document.getElementById('orbValue');
+  if (label) label.textContent = Math.round(value * 100) + '%';
+  const phase = video.currentTime * 6;
+  const bars = document.querySelectorAll('#orbWave rect');
+  for (let index = 0; index < bars.length; index += 1) {
+    const amp = 3 + Math.abs(Math.sin(phase + index * 0.7)) * value * 12;
+    bars[index].setAttribute('height', amp.toFixed(1));
+    bars[index].setAttribute('y', (88 - amp).toFixed(1));
+    bars[index].setAttribute('fill', neutral ? 'rgba(255,255,255,.55)' : color);
+  }
 }
 function renderChapters() {
   const box = document.getElementById('chapters');
@@ -217,6 +427,7 @@ function updatePlayhead() {
   const duration = Math.max(1, (DATA.duration_ms || (video.duration || 0) * 1000));
   playhead.style.left = ((video.currentTime * 1000) / duration * 100) + '%';
   renderSubtitle();
+  renderEmotionOrb();
 }
 function buildFilters() {
   const box = document.getElementById('kindFilters');

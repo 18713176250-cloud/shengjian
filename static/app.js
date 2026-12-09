@@ -177,8 +177,12 @@ uploadForm.addEventListener("submit", event => {
 function renderProject(project) {
   const card = document.createElement("a");
   card.className = "project-card";
-  card.href = `/projects/${project.id}`;
-  card.setAttribute("aria-label", `打开项目 ${project.original_filename}`);
+  const readyForEditor = project.status === "transcribed" || project.has_subtitle_items;
+  card.href = readyForEditor ? project.editor_url : `/projects/${project.id}`;
+  card.setAttribute(
+    "aria-label",
+    readyForEditor ? `打开字幕编辑器 ${project.original_filename}` : `打开项目 ${project.original_filename}`
+  );
 
   const top = document.createElement("div");
   top.className = "project-card-top";

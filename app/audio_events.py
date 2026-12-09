@@ -94,7 +94,133 @@ SOUND_LABELS: dict[str, tuple[str, str]] = {
     "Pink noise": ("粉红噪声", "sound"),
     "Smoke detector, smoke alarm": ("烟雾报警", "sound"),
     "Fire alarm": ("火警", "sound"),
+    # 键盘打字声
+    "Typing": ("键盘打字声", "sound"),
+    "Typewriter": ("键盘打字声", "sound"),
+    "Computer keyboard": ("键盘打字声", "sound"),
+    # 炒菜与厨房
+    "Frying (food)": ("炒菜声", "sound"),
+    "Chopping (food)": ("切菜声", "sound"),
+    "Microwave oven": ("微波炉声", "sound"),
+    # 呼吸与鼻息
+    "Breathing": ("呼吸声", "sound"),
+    "Snoring": ("打鼾声", "sound"),
+    "Snort": ("鼻息声", "sound"),
+    "Gasp": ("喘息声", "sound"),
+    "Pant": ("喘息声", "sound"),
+    "Wheeze": ("喘息声", "sound"),
+    "Sigh": ("叹息声", "sound"),
+    # 手机震动与拍照
+    "Vibration": ("震动声", "sound"),
+    "Throbbing": ("震动声", "sound"),
+    "Camera": ("拍照声", "sound"),
+    "Single-lens reflex camera": ("拍照声", "sound"),
+    # 钟表滴答
+    "Tick": ("时钟滴答声", "sound"),
+    "Tick-tock": ("时钟滴答声", "sound"),
+    "Clock": ("钟表声", "sound"),
+    # 风
+    "Wind noise (microphone)": ("风声", "sound"),
+    # 鸡 / 羊 / 牛 / 马 / 鸦
+    "Chicken, rooster": ("鸡叫声", "sound"),
+    "Cluck": ("鸡叫声", "sound"),
+    "Crowing, cock-a-doodle-doo": ("鸡叫声", "sound"),
+    "Sheep": ("羊叫声", "sound"),
+    "Bleat": ("羊叫声", "sound"),
+    "Goat": ("羊叫声", "sound"),
+    "Moo": ("牛叫声", "sound"),
+    "Cattle, bovinae": ("牛叫声", "sound"),
+    "Neigh, whinny": ("马叫声", "sound"),
+    "Crow": ("乌鸦叫声", "sound"),
+    "Caw": ("乌鸦叫声", "sound"),
+    # 人声反应
+    "Shout": ("喊叫声", "sound"),
+    "Bellow": ("喊叫声", "sound"),
+    "Screaming": ("尖叫声", "sound"),
+    "Whispering": ("耳语声", "sound"),
+    # 动物补充
+    "Growling": ("狗低吼", "sound"),
+    "Pig": ("猪叫声", "sound"),
+    "Oink": ("猪叫声", "sound"),
+    "Duck": ("鸭叫声", "sound"),
+    "Quack": ("鸭叫声", "sound"),
+    "Goose": ("鹅叫声", "sound"),
+    "Bird vocalization, bird call, bird song": ("鸟叫声", "sound"),
+    "Chirp, tweet": ("鸟叫声", "sound"),
+    "Squawk": ("鸟叫声", "sound"),
+    "Pigeon, dove": ("鸟叫声", "sound"),
+    "Insect": ("虫鸣声", "sound"),
+    "Cricket": ("虫鸣声", "sound"),
+    "Bee, wasp, etc.": ("蜂鸣声", "sound"),
+    # 自然补充
+    "Stream": ("流水声", "sound"),
+    "Fire": ("火声", "sound"),
+    # 家居补充
+    "Dishes, pots, and pans": ("碗碟声", "sound"),
+    "Water tap, faucet": ("水龙头声", "sound"),
+    "Sink (filling or washing)": ("水槽声", "sound"),
+    "Toilet flush": ("冲水声", "sound"),
+    "Vacuum cleaner": ("吸尘器声", "sound"),
+    # 工具/机械补充
+    "Printer": ("打印机声", "sound"),
+    "Hammer": ("锤击声", "sound"),
+    "Sawing": ("锯声", "sound"),
+    "Drill": ("电钻声", "sound"),
+    "Fireworks": ("烟花声", "sound"),
+    # 交通补充
+    "Engine starting": ("引擎启动声", "sound"),
 }
+
+# 对不同声音标签单独设阈值：弱/易漏的声音略降阈值提高召回，明显声音维持 0.35。
+SOUND_THRESHOLDS: dict[str, float] = {
+    "键盘打字声": 0.32,
+    "炒菜声": 0.32,
+    "切菜声": 0.32,
+    "微波炉声": 0.32,
+    "呼吸声": 0.30,
+    "打鼾声": 0.30,
+    "鼻息声": 0.30,
+    "喘息声": 0.30,
+    "叹息声": 0.30,
+    "震动声": 0.30,
+    "拍照声": 0.32,
+    "时钟滴答声": 0.30,
+    "钟表声": 0.30,
+    "风声": 0.32,
+    "鸡叫声": 0.32,
+    "羊叫声": 0.32,
+    "牛叫声": 0.32,
+    "马叫声": 0.32,
+    "乌鸦叫声": 0.32,
+    "喊叫声": 0.30,
+    "尖叫声": 0.30,
+    "耳语声": 0.30,
+    "狗低吼": 0.32,
+    "猪叫声": 0.32,
+    "鸭叫声": 0.32,
+    "鹅叫声": 0.32,
+    "鸟叫声": 0.32,
+    "虫鸣声": 0.32,
+    "蜂鸣声": 0.32,
+    "流水声": 0.32,
+    "火声": 0.32,
+    "碗碟声": 0.32,
+    "水龙头声": 0.32,
+    "水槽声": 0.32,
+    "冲水声": 0.30,
+    "吸尘器声": 0.32,
+    "打印机声": 0.32,
+    "锤击声": 0.32,
+    "锯声": 0.32,
+    "电钻声": 0.32,
+    "烟花声": 0.32,
+    "引擎启动声": 0.32,
+}
+
+# 所有需要测试的声音事件标签（由映射表去重生成，保证清单与实际支持一致）。
+TESTABLE_SOUND_LABELS: list[str] = sorted(
+    {label_zh for label_zh, _kind in SOUND_LABELS.values()}
+)
 
 _KIND_ORDER = {"singing": 0, "speech": 1, "music": 2, "sound": 3}
 
@@ -118,7 +244,7 @@ def _label_groups() -> list[dict[str, Any]]:
     add("唱歌", "singing", SINGING_SOURCES, 0.25)
     add("背景音乐", "music", MUSIC_SOURCES, 0.32)
     for name, (label_zh, kind) in SOUND_LABELS.items():
-        add(label_zh, kind, (name,), 0.35)
+        add(label_zh, kind, (name,), SOUND_THRESHOLDS.get(label_zh, 0.35))
     return list(grouped.values())
 
 

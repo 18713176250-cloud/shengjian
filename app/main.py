@@ -1,13 +1,16 @@
+import io
+import json
 import logging
 import shutil
+import socket
 import subprocess
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -30,6 +33,7 @@ from app.config import (
     FFPROBE_PATH,
     MAX_FILE_BYTES,
     PACKAGE_DIR,
+    PUBLIC_BASE_URL,
     RENDER_DIR,
     STATIC_DIR,
     VIDEO_DIR,
@@ -140,7 +144,10 @@ def export_path(project_id: str, variant: str) -> Path:
 def get_or_build_subtitle_project(project_id: str) -> dict:
     data = database.get_subtitle_project(project_id)
     if data is not None:
-        return data
+        upgraded = subtitle_project.upgrade_subtitle_project(data)
+        if upgraded is not data:
+            database.save_subtitle_project(project_id, upgraded)
+        return upgraded
     project = get_project_or_404(project_id)
     data = subtitle_project.build_subtitle_project(
         project,
@@ -356,6 +363,24 @@ def run_transcription(task_id: str, project_id: str) -> None:
     except Exception:
         logger.exception("转写任务出现未预期错误：%s", task_id)
         database.fail_transcription(task_id, project_id, "语音转写失败，请稍后重试。")
+
+
+async def run_start_pipeline(
+    extract_task_id: str | None, transcribe_task_id: str, project_id: str
+) -> None:
+    """一键流程：没有音频时先提取，随后立即转写；完成后由前端进入编辑器。"""
+    import asyncio
+
+    if extract_task_id:
+        await run_audio_extraction(extract_task_id, project_id)
+        project = database.get_project(project_id)
+        audio_filename = project.get("audio_filename") if project else None
+        if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+            database.fail_transcription(
+                transcribe_task_id, project_id, "音频提取失败，无法继续转写。"
+            )
+            return
+    await asyncio.to_thread(run_transcription, transcribe_task_id, project_id)
 
 
 def run_render_video(task_id: str, project_id: str) -> None:
@@ -713,6 +738,26 @@ def save_subtitle_project(project_id: str, payload: SubtitleProjectPayload) -> d
     return {"data": data}
 
 
+# ⚠️ 临时：验证声音事件映射效果用，项目完成前删除本端点。
+@app.post("/api/projects/{project_id}/refresh-events")
+def refresh_project_events(project_id: str) -> dict:
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    audio_path = AUDIO_DIR / audio_filename if audio_filename else None
+    if audio_path is None or not audio_path.is_file():
+        raise HTTPException(status_code=409, detail="音频尚未提取，请先提取音频。")
+    try:
+        events = audio_events.detect_events(audio_path)
+    except audio_events.EventDetectionError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    database.replace_events(project_id, events)
+    database.delete_subtitle_project(project_id)
+    invalidate_rendered_video(project_id)
+    data = get_or_build_subtitle_project(project_id)
+    logger.info("临时重新识别声音事件：%s，共 %s 条", project_id, len(events))
+    return {"event_count": len(events), "data": data}
+
+
 @app.get("/api/projects/{project_id}/chapters")
 def project_chapters(project_id: str) -> dict:
     project = get_project_or_404(project_id)
@@ -822,6 +867,127 @@ def download_rendered_video(project_id: str) -> FileResponse:
     )
 
 
+def _guess_lan_host() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("8.8.8.8", 80))
+            return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def _share_base(request: Request) -> str:
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL
+    host = request.url.hostname or "127.0.0.1"
+    if host in {"127.0.0.1", "localhost", "0.0.0.0", "::1"}:
+        host = _guess_lan_host()
+    port = request.url.port or APP_PORT
+    return f"http://{host}:{port}"
+
+
+def _make_qr_svg(text: str) -> str | None:
+    try:
+        import qrcode
+        import qrcode.image.svg
+    except ImportError:
+        logger.warning("未安装 qrcode，分享页仅提供链接")
+        return None
+    image = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage)
+    buffer = io.BytesIO()
+    image.save(buffer)
+    return buffer.getvalue().decode("utf-8")
+
+
+@app.get("/watch/{project_id}")
+def watch_project(project_id: str) -> HTMLResponse:
+    """在线放映页：仅观赏/分享，不需要下载放映包。"""
+    project = get_project_or_404(project_id)
+    data = get_or_build_subtitle_project(project_id)
+    emotion_data = {"points": []}
+    audio_filename = project.get("audio_filename")
+    if audio_filename and (AUDIO_DIR / audio_filename).is_file():
+        try:
+            emotion_data = emotion.get_emotion(project_id, AUDIO_DIR / audio_filename)
+        except Exception:
+            logger.warning("在线放映情绪曲线生成失败", exc_info=True)
+    chapters = subtitle_project.build_chapters(
+        data, int(float(project["duration_seconds"]) * 1000)
+    )
+    payload = {
+        "title": project.get("original_filename") or "声见放映",
+        "duration_ms": int(float(project.get("duration_seconds") or 0) * 1000),
+        "canvas": data.get("canvas") or {"width": 1920, "height": 1080, "fps": 30},
+        "cues": data.get("cues") or [],
+        "theme": data.get("theme") or "cinema",
+        "default_style": data.get("default_style") or {},
+        "kind_styles": data.get("kind_styles") or {},
+        "themes": subtitle_project.THEMES,
+        "emotion": {
+            **(data.get("emotion") or {}),
+            "points": emotion_data.get("points") or [],
+        },
+        "chapters": chapters,
+        "video": f"/api/projects/{project_id}/video",
+    }
+    template = (STATIC_DIR / "player_template.html").read_text(encoding="utf-8")
+    encoded = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    html = template.replace("__SHENGJIAN_DATA__", encoded)
+    return HTMLResponse(html)
+
+
+@app.get("/api/projects/{project_id}/share")
+def share_project(project_id: str, request: Request) -> dict:
+    """返回在线观看链接与二维码（SVG），供他人扫码观赏。"""
+    get_project_or_404(project_id)
+    url = f"{_share_base(request)}/watch/{project_id}"
+    return {"url": url, "qr_svg": _make_qr_svg(url)}
+
+
+@app.post("/api/projects/{project_id}/start", status_code=202)
+async def start_project_pipeline(
+    project_id: str, background_tasks: BackgroundTasks
+) -> dict:
+    """项目页唯一入口：必要时先提取音频，再自动转写。"""
+    project = get_project_or_404(project_id)
+    if database.list_segments(project_id) or project.get("status") == "transcribed":
+        return serialize_project(project)
+    if not cloud.is_cloud_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="华为云 SIS/OBS 未配置，请检查 .env 中的 AK、SK、项目 ID 和桶名。",
+        )
+
+    audio_filename = project.get("audio_filename")
+    has_audio = bool(audio_filename) and (AUDIO_DIR / audio_filename).is_file()
+    async with transcription_lock:
+        latest_task = database.get_latest_task(project_id, "transcribe")
+        if latest_task and latest_task["status"] in {"queued", "running"}:
+            raise HTTPException(status_code=409, detail="转写任务正在进行，请稍候。")
+        extract_task = None
+        if not has_audio:
+            async with extraction_lock:
+                latest_extract = database.get_latest_task(project_id, "extract_audio")
+                if latest_extract and latest_extract["status"] in {"queued", "running"}:
+                    raise HTTPException(status_code=409, detail="音频提取正在进行，请稍候。")
+                extract_task = database.create_task(project_id, "extract_audio")
+                database.set_project_processing(project_id)
+        transcribe_task = database.create_task(project_id, "transcribe")
+        database.set_project_transcribing(project_id)
+    background_tasks.add_task(
+        run_start_pipeline,
+        extract_task["id"] if extract_task else None,
+        transcribe_task["id"],
+        project_id,
+    )
+    logger.info(
+        "一键流程已排队：提取 %s，转写 %s",
+        extract_task["id"] if extract_task else "复用已有音频",
+        transcribe_task["id"],
+    )
+    return serialize_project(get_project_or_404(project_id))
+
+
 @app.post("/api/projects/{project_id}/transcribe", status_code=202)
 async def request_transcription(project_id: str, background_tasks: BackgroundTasks) -> dict:
     project = get_project_or_404(project_id)
@@ -917,8 +1083,10 @@ def project_editor_page(project_id: str) -> FileResponse:
 
 
 @app.get("/projects/{project_id}", include_in_schema=False)
-def project_page(project_id: str) -> FileResponse:
+def project_page(project_id: str) -> Response:
     get_project_or_404(project_id)
+    if database.list_segments(project_id):
+        return RedirectResponse(url=f"/projects/{project_id}/editor", status_code=307)
     return FileResponse(STATIC_DIR / "project.html")
 
 

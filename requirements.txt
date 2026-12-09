@@ -13,3 +13,6 @@ tensorflow-hub==0.16.1
 # 可选：唱歌段“去伴奏 + 歌声识别”（SINGING_LYRICS_ENABLED=1 时启用）
 # 依赖体积较大，且首次运行会联网下载模型，按需安装：
 #   pip install demucs faster-whisper
+
+# 可选：分享二维码（生成 SVG，无需 Pillow）；未安装时仅提供分享链接
+#   pip install qrcode

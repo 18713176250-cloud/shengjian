@@ -62,6 +62,109 @@ class SubtitleProjectTests(unittest.TestCase):
         self.assertIn("唱歌段", titles)
         self.assertIn("背景音乐", titles)
 
+    def test_long_speech_is_split_into_8_to_12_char_cues(self):
+        segments = [
+            {
+                "id": "s3",
+                "start_ms": 0,
+                "end_ms": 6000,
+                "text": "这是一个很长的句子，需要拆分成多屏显示才能看清",
+            }
+        ]
+        data = subtitle_project.build_subtitle_project(self.project, segments, [])
+        speech = [cue for cue in data["cues"] if cue["type"] == "speech"]
+        self.assertGreater(len(speech), 1)
+        self.assertTrue(all(len(cue["text"]) <= 12 for cue in speech))
+        self.assertEqual(data["version"], 2)
+        for previous, current in zip(speech, speech[1:]):
+            self.assertLessEqual(previous["end_ms"], current["start_ms"])
+
+    def test_display_text_is_at_most_two_lines(self):
+        lines = subtitle_project.wrap_two_lines("这是一个十二个字的字幕").splitlines()
+        self.assertLessEqual(len(lines), 2)
+        self.assertEqual(subtitle_project.wrap_two_lines("你好"), "你好")
+
+    def test_short_event_window_stops_at_next_speech(self):
+        cue = {
+            "type": "event",
+            "kind": "sound",
+            "start_ms": 1000,
+            "end_ms": 9000,
+            "text": "（敲门声）",
+        }
+        windows = subtitle_project.cue_display_windows(cue, [0, 5000])
+        self.assertEqual(windows, [(1000, 5000)])
+
+    def test_long_music_has_start_and_end_windows(self):
+        cue = {
+            "type": "event",
+            "kind": "music",
+            "start_ms": 5000,
+            "end_ms": 20000,
+            "text": "[♪背景音乐♪]",
+        }
+        windows = subtitle_project.cue_display_windows(cue, [0])
+        self.assertEqual(windows, [(5000, 9000), (16000, 20000)])
+
+    def test_ass_repeats_long_music_at_start_and_end(self):
+        segments = [{"id": "s1", "start_ms": 0, "end_ms": 4000, "text": "你好"}]
+        events = [
+            {
+                "id": "e1",
+                "start_ms": 5000,
+                "end_ms": 20000,
+                "label": "背景音乐",
+                "kind": "music",
+                "score": 0.7,
+            }
+        ]
+        data = subtitle_project.build_subtitle_project(self.project, segments, events)
+        content = subtitle_project.generate_ass(data)
+        self.assertEqual(content.count("[♪背景音乐♪]"), 2)
+        self.assertIn("0:00:05.00", content)
+        self.assertIn("0:00:16.00", content)
+
+    def test_srt_uses_event_display_windows(self):
+        segments = [{"id": "s1", "start_ms": 0, "end_ms": 4000, "text": "你好"}]
+        events = [
+            {
+                "id": "e1",
+                "start_ms": 5000,
+                "end_ms": 20000,
+                "label": "背景音乐",
+                "kind": "music",
+                "score": 0.7,
+            }
+        ]
+        data = subtitle_project.build_subtitle_project(self.project, segments, events)
+        content = subtitle_project.build_srt_from_cues(data)
+        self.assertEqual(content.count("[♪背景音乐♪]"), 2)
+        self.assertIn("00:00:05,000 --> 00:00:09,000", content)
+        self.assertIn("00:00:16,000 --> 00:00:20,000", content)
+
+    def test_upgrade_v1_splits_existing_long_cues(self):
+        old = {
+            "version": 1,
+            "cues": [
+                {
+                    "id": "seg-a",
+                    "source_id": "a",
+                    "type": "speech",
+                    "kind": "speech",
+                    "text": "这是一个很长的旧字幕需要拆分成多屏显示",
+                    "start_ms": 0,
+                    "end_ms": 4000,
+                    "visible": True,
+                    "style": {"color": "#FFFFFF"},
+                }
+            ],
+        }
+        upgraded = subtitle_project.upgrade_subtitle_project(old)
+        self.assertEqual(upgraded["version"], 2)
+        self.assertGreater(len(upgraded["cues"]), 1)
+        self.assertTrue(all(len(cue["text"]) <= 12 for cue in upgraded["cues"]))
+        self.assertEqual(upgraded["cues"][0]["style"]["color"], "#FFFFFF")
+
 
 if __name__ == "__main__":
     unittest.main()

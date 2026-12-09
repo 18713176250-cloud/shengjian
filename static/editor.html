@@ -3,30 +3,41 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>声见 · 字幕编辑器</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261206">
-  <link rel="stylesheet" href="/static/editor.css?v=20261206">
-  <script src="/static/editor.js?v=20261206" defer></script>
+  <title>声见 · 字幕工作室</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261218">
+  <link rel="stylesheet" href="/static/editor.css?v=20261218">
+  <script src="/static/editor.js?v=20261218" defer></script>
 </head>
 <body class="editor-body">
   <header class="editor-header">
     <div class="editor-brand">
-      <a class="back-link" id="back-link" href="/">← 返回项目</a>
-      <div><p class="eyebrow">SUBTITLE STUDIO</p><h1 id="project-title">字幕编辑器</h1></div>
+      <a class="back-link" id="back-link" href="/">← 主页</a>
+      <div class="brand-title">
+        <p class="eyebrow">SUBTITLE STUDIO</p>
+        <h1 id="project-title">字幕工作室</h1>
+      </div>
     </div>
     <div class="editor-actions">
       <span class="save-status" id="save-status">已加载</span>
       <button class="secondary-button" id="save-button" type="button">保存</button>
-      <button class="secondary-button" id="export-cinema" type="button">导出影院版</button>
-      <button class="secondary-button" id="export-vertical" type="button">导出竖屏版</button>
-      <button class="secondary-button" id="export-subtitle-only" type="button">导出纯字幕版</button>
-      <button class="primary-button" id="export-package" type="button">生成放映包 <span aria-hidden="true">→</span></button>
+      <button class="secondary-button" id="refresh-events" type="button">重新识别</button>
+      <button class="secondary-button" id="share-open" type="button">分享</button>
+      <button class="secondary-button" id="play-all" type="button">▶ 播放整片</button>
+      <div class="export-group">
+        <button class="secondary-button" id="export-cinema" type="button">影院版</button>
+        <button class="secondary-button" id="export-vertical" type="button">竖屏版</button>
+        <button class="secondary-button" id="export-subtitle-only" type="button">纯字幕版</button>
+        <button class="primary-button" id="export-package" type="button">生成放映包 <span aria-hidden="true">→</span></button>
+      </div>
     </div>
   </header>
 
   <main class="editor-layout">
     <aside class="editor-side cue-panel">
-      <div class="panel-title-row"><h2>字幕 / 声音事件</h2><span id="cue-count">0</span></div>
+      <div class="panel-head">
+        <div><p class="panel-kicker">CUES</p><h2>字幕 / 声音</h2></div>
+        <span class="panel-count" id="cue-count">0</span>
+      </div>
       <input class="editor-input" id="cue-search" type="search" placeholder="搜索字幕或声音事件…">
       <div class="chip-row" id="kind-filter">
         <button class="chip active" data-kind="all" type="button">全部</button>
@@ -41,27 +52,40 @@
         <button class="secondary-button" id="delete-cue" type="button">删除</button>
       </div>
       <div class="cue-list" id="cue-list"></div>
-      <div class="cue-actions">
-        <button class="secondary-button" id="export-json" type="button">导出事件 JSON</button>
-        <button class="secondary-button" id="export-csv" type="button">导出事件 CSV</button>
+      <div class="cue-actions cue-export">
+        <button class="secondary-button" id="export-json" type="button">事件 JSON</button>
+        <button class="secondary-button" id="export-csv" type="button">事件 CSV</button>
       </div>
     </aside>
 
     <section class="editor-center">
-      <div class="preview-stage">
-        <video id="video" controls playsinline preload="metadata"></video>
-        <div class="subtitle-layer" id="subtitle-layer"></div>
-        <div class="safe-guide horizontal"></div>
-        <div class="safe-guide vertical"></div>
+      <div class="preview-shell">
+        <div class="preview-stage" id="preview-stage">
+          <video id="video" controls playsinline preload="metadata"></video>
+          <div class="subtitle-layer" id="subtitle-layer"></div>
+          <div class="emotion-orb" id="emotion-orb" aria-hidden="true">
+            <svg class="orb-dial" viewBox="0 0 120 120">
+              <g id="orb-ticks"></g>
+              <g id="orb-wave"></g>
+            </svg>
+            <div class="orb-center">
+              <span class="orb-mood" id="orb-mood">平静</span>
+              <span class="orb-value" id="orb-value">0%</span>
+            </div>
+          </div>
+          <div class="safe-guide horizontal"></div>
+          <div class="safe-guide vertical"></div>
+        </div>
+        <p class="preview-hint">拖动字幕调整水平 / 垂直位置 · 右下角圆点拖动缩放字号</p>
       </div>
       <p class="editor-error hidden" id="editor-error" role="alert"></p>
 
       <div class="timeline-panel">
         <div class="timeline-toolbar">
-          <span>时间轴</span>
-          <label>缩放 <input id="zoom" type="range" min="20" max="400" value="90"></label>
-          <span id="time-readout">00:00.000</span>
-          <button class="chip" id="add-at-playhead" type="button">在播放头添加字幕</button>
+          <span class="panel-kicker">TIMELINE</span>
+          <span class="zoom-hint">在时间轴上滚轮 / 双指捏合缩放</span>
+          <span class="time-readout" id="time-readout">00:00.000</span>
+          <button class="chip" id="add-at-playhead" type="button">+ 播放头处添加</button>
         </div>
         <div class="emotion-wrap" id="emotion-wrap">
           <svg id="emotion-svg" preserveAspectRatio="none"></svg>
@@ -80,13 +104,31 @@
     </section>
 
     <aside class="editor-side inspector">
-      <details open>
-        <summary>字幕文本</summary>
-        <textarea class="editor-input cue-textarea" id="cue-text" rows="3" placeholder="选择字幕后在这里修改文本"></textarea>
-      </details>
+      <div class="panel-head">
+        <div><p class="panel-kicker">INSPECTOR</p><h2>字幕属性</h2></div>
+        <button class="secondary-button" id="open-bulk" type="button">批量编辑</button>
+      </div>
 
-      <details open>
-        <summary>字幕样式</summary>
+      <section class="inspector-block">
+        <h3>字幕文本</h3>
+        <textarea class="editor-input cue-textarea" id="cue-text" rows="3" placeholder="选择字幕后在这里修改文本"></textarea>
+      </section>
+
+      <section class="inspector-block">
+        <h3>样式预设</h3>
+        <div class="preset-row" id="preset-row">
+          <button class="preset-btn" data-preset="cinema" type="button">影院白</button>
+          <button class="preset-btn" data-preset="night" type="button">夜景黄</button>
+          <button class="preset-btn" data-preset="a11y" type="button">高对比</button>
+          <button class="preset-btn" data-preset="warm" type="button">暖橙</button>
+          <button class="preset-btn" data-preset="minimal" type="button">极简灰</button>
+        </div>
+        <div class="preset-row" id="custom-preset-row"></div>
+        <div class="bulk-row"><span>自定义</span><input class="editor-input" id="preset-name" placeholder="预设名"><button class="secondary-button" id="preset-save" type="button">保存当前样式</button></div>
+      </section>
+
+      <section class="inspector-block">
+        <h3>样式</h3>
         <div class="form-grid">
           <label>字体<select class="editor-input" id="font-family">
             <option>Microsoft YaHei</option><option>SimHei</option><option>SimSun</option>
@@ -97,48 +139,71 @@
           <label>描边颜色<input class="editor-input color" id="outline-color" type="color"></label>
           <label>描边宽度<input class="editor-input" id="outline-width" type="number" min="0" max="20" step="0.5"></label>
           <label>背景颜色<input class="editor-input color" id="bg-color" type="color"></label>
-          <label>背景透明度<input class="editor-input" id="bg-opacity" type="number" min="0" max="1" step="0.05"></label>
           <label>对齐<select class="editor-input" id="align"><option value="left">左</option><option value="center" selected>中</option><option value="right">右</option></select></label>
-          <label>水平位置<input class="editor-input" id="pos-x" type="number" min="0" max="1" step="0.01"></label>
-          <label>垂直位置<input class="editor-input" id="pos-y" type="number" min="0" max="1" step="0.01"></label>
+          <label class="check-row"><input type="checkbox" id="bold"> 粗体</label>
         </div>
-        <label class="check-row"><input type="checkbox" id="bold"> 粗体</label>
-      </details>
+        <label class="slider-row">
+          <span>背景透明度</span><output id="bg-opacity-value">0%</output>
+          <input id="bg-opacity" type="range" min="0" max="1" step="0.05">
+        </label>
+        <label class="slider-row">
+          <span>水平位置</span><output id="pos-x-value">50%</output>
+          <input id="pos-x" type="range" min="0" max="1" step="0.01">
+        </label>
+        <label class="slider-row">
+          <span>垂直位置</span><output id="pos-y-value">87%</output>
+          <input id="pos-y" type="range" min="0" max="1" step="0.01">
+        </label>
+        <label class="slider-row">
+          <span>字幕宽度</span><output id="max-width-value">80%</output>
+          <input id="max-width" type="range" min="0.3" max="1" step="0.01">
+        </label>
+        <div class="pos-presets">
+          <span>水平</span>
+          <button class="secondary-button" data-pos-x="0.12" type="button">左</button>
+          <button class="secondary-button" data-pos-x="0.5" type="button">中</button>
+          <button class="secondary-button" data-pos-x="0.88" type="button">右</button>
+        </div>
+        <div class="pos-presets">
+          <span>垂直</span>
+          <button class="secondary-button" data-pos-y="0.15" type="button">上</button>
+          <button class="secondary-button" data-pos-y="0.5" type="button">中</button>
+          <button class="secondary-button" data-pos-y="0.87" type="button">下</button>
+        </div>
+      </section>
 
-      <details open>
-        <summary>时间范围（毫秒 / 帧）</summary>
+      <section class="inspector-block">
+        <h3>时间范围</h3>
         <div class="form-grid">
-          <label>开始<input class="editor-input" id="start-ms" type="number" min="0" step="10"></label>
-          <label>结束<input class="editor-input" id="end-ms" type="number" min="0" step="10"></label>
+          <label>开始（毫秒）<input class="editor-input" id="start-ms" type="number" min="0" step="10"></label>
+          <label>结束（毫秒）<input class="editor-input" id="end-ms" type="number" min="0" step="10"></label>
         </div>
         <p class="frame-info" id="frame-info">—</p>
-      </details>
+      </section>
 
-      <details open>
-        <summary>主题</summary>
-        <div class="form-grid">
-          <label>主题<select class="editor-input" id="theme-select"></select></label>
-        </div>
+      <section class="inspector-block">
+        <h3>主题</h3>
+        <div class="form-grid"><label>主题<select class="editor-input" id="theme-select"></select></label></div>
         <button class="secondary-button full" id="apply-theme" type="button">应用主题到全部字幕</button>
-      </details>
+      </section>
 
-      <details open>
-        <summary>声音情绪曲线</summary>
+      <section class="inspector-block">
+        <h3>声音情绪曲线</h3>
         <label class="check-row"><input type="checkbox" id="emotion-visible"> 显示情绪曲线</label>
         <div class="form-grid">
           <label>颜色<input class="editor-input color" id="emotion-color" type="color"></label>
           <label>高度<input class="editor-input" id="emotion-height" type="number" min="20" max="200" step="1"></label>
           <label>位置<select class="editor-input" id="emotion-position"><option value="bottom">时间轴下方</option><option value="top">时间轴上方</option></select></label>
         </div>
-      </details>
+      </section>
 
-      <details open>
-        <summary>声音章节</summary>
+      <section class="inspector-block">
+        <h3>声音章节</h3>
         <div class="chapter-list" id="chapter-list"></div>
-      </details>
+      </section>
 
-      <details>
-        <summary>自定义声效词典</summary>
+      <section class="inspector-block">
+        <h3>自定义声效词典</h3>
         <div class="lexicon-form">
           <input class="editor-input" id="lexicon-label" placeholder="原标签，如 敲门声">
           <input class="editor-input" id="lexicon-replacement" placeholder="替换为，如 邻居敲门">
@@ -146,8 +211,49 @@
         </div>
         <div class="lexicon-list" id="lexicon-list"></div>
         <button class="secondary-button full" id="apply-lexicon" type="button">应用到当前字幕</button>
+      </section>
+
+      <details class="inspector-block bulk-panel" id="bulk-panel">
+        <summary>批量编辑（一次改多字幕）</summary>
+        <div class="form-grid">
+          <label>作用范围<select class="editor-input" id="bulk-scope">
+            <option value="all">全部字幕</option>
+            <option value="kind:speech">对白</option>
+            <option value="kind:sound">音效</option>
+            <option value="kind:music">音乐</option>
+            <option value="kind:singing">唱歌</option>
+            <option value="label">按标签</option>
+          </select></label>
+          <label>标签（按标签时用）<input class="editor-input" id="bulk-label" placeholder="如 猫叫"></label>
+        </div>
+        <div class="bulk-row"><span>字号</span><input class="editor-input" id="bulk-font-size" type="number" min="8" max="200" value="44"></div>
+        <div class="bulk-row"><span>字体</span><input class="editor-input" id="bulk-font-family" placeholder="保持原字体"></div>
+        <div class="bulk-row"><span>文字颜色</span><input class="editor-input color" id="bulk-color" type="color" value="#ffffff"></div>
+        <div class="bulk-row"><span>描边</span><input class="editor-input color" id="bulk-outline-color" type="color" value="#000000"><input class="editor-input" id="bulk-outline-width" type="number" min="0" max="20" step="0.5" value="0"></div>
+        <div class="bulk-row"><span>背景</span><input class="editor-input color" id="bulk-bg-color" type="color" value="#000000"><input class="editor-input" id="bulk-bg-opacity" type="number" min="0" max="1" step="0.05" value="0"></div>
+        <div class="bulk-row"><span>对齐/粗体</span><select class="editor-input" id="bulk-align"><option value="left">左</option><option value="center" selected>中</option><option value="right">右</option></select><label class="check-row"><input type="checkbox" id="bulk-bold"> 粗体</label></div>
+        <div class="bulk-row"><span>位置 x/y</span><input class="editor-input" id="bulk-pos-x" type="number" min="0" max="1" step="0.01" value="0.5"><input class="editor-input" id="bulk-pos-y" type="number" min="0" max="1" step="0.01" value="0.87"></div>
+        <div class="bulk-row"><span>显示</span><select class="editor-input" id="bulk-visibility"><option value="keep">保持</option><option value="show">显示</option><option value="hide">隐藏</option></select></div>
+        <div class="bulk-row"><span>文本前后缀</span><input class="editor-input" id="bulk-text-prefix" placeholder="前缀"><input class="editor-input" id="bulk-text-suffix" placeholder="后缀"></div>
+        <div class="bulk-row"><span>时间 偏移/缩放</span><input class="editor-input" id="bulk-time-offset" type="number" step="10" value="0"><input class="editor-input" id="bulk-time-scale" type="number" min="0.1" max="5" step="0.1" value="1"></div>
+        <div class="bulk-row"><span>一键配色</span><button class="secondary-button" id="bulk-apply-kind-color" type="button">按类型上色</button><input class="editor-input color" id="bulk-label-color" type="color" value="#ff4136"><button class="secondary-button" id="bulk-apply-label-color" type="button">按标签上色</button></div>
+        <button class="secondary-button bulk-apply-all" id="bulk-apply-all" type="button">应用到范围</button>
       </details>
     </aside>
   </main>
+
+  <div class="share-overlay hidden" id="share-panel" role="dialog" aria-modal="true" aria-labelledby="share-title">
+    <div class="share-card">
+      <h3 id="share-title">扫码观看放映</h3>
+      <p class="share-sub">对方扫码或打开链接即可在线观看，无需下载。</p>
+      <div class="share-qr" id="share-qr"></div>
+      <input class="editor-input share-link" id="share-link" readonly aria-label="分享链接">
+      <div class="share-actions">
+        <button class="secondary-button" id="share-copy" type="button">复制链接</button>
+        <a class="secondary-button" id="share-visit" href="#" target="_blank" rel="noopener">打开预览</a>
+        <button class="secondary-button" id="share-close" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

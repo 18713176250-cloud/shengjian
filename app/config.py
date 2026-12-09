@@ -53,6 +53,7 @@ FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
 FFPROBE_PATH = os.getenv("FFPROBE_PATH", "ffprobe")
 APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
 APP_PORT = int(os.getenv("APP_PORT", "8000"))
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
 HUAWEI_AK = env_value("HUAWEICLOUD_ACCESS_KEY", "HUAWEI_AK")
 HUAWEI_SK = env_value("HUAWEICLOUD_SECRET_KEY", "HUAWEI_SK")

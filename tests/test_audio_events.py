@@ -84,6 +84,54 @@ class AggregateEventsTests(unittest.TestCase):
         self.assertEqual(kinds["说话"], "speech")
         self.assertEqual(kinds["敲门声"], "sound")
 
+    def test_maps_user_reported_sounds_to_labels(self):
+        names = [
+            "Typing",
+            "Camera",
+            "Vibration",
+            "Tick",
+            "Frying (food)",
+            "Breathing",
+            "Moo",
+            "Wind",
+        ]
+        scores = np.zeros((len(names), len(names)), dtype=float)
+        for index in range(len(names)):
+            scores[index, index] = 0.9
+        events = aggregate_events(
+            scores, names, 8000, merge_gap_ms=100, min_event_ms=100
+        )
+        labels = {event["label"] for event in events}
+        for expected in [
+            "键盘打字声",
+            "拍照声",
+            "震动声",
+            "时钟滴答声",
+            "炒菜声",
+            "呼吸声",
+            "牛叫声",
+            "风声",
+        ]:
+            self.assertIn(expected, labels)
+
+    def test_all_testable_sound_labels_can_be_detected(self):
+        from app.audio_events import TESTABLE_SOUND_LABELS, _label_groups
+
+        groups = {g["label_zh"]: g for g in _label_groups()}
+        sound_labels = {l for l, g in groups.items() if g["kind"] == "sound"}
+        self.assertEqual(set(TESTABLE_SOUND_LABELS), sound_labels)
+        for label in TESTABLE_SOUND_LABELS:
+            group = groups[label]
+            names = ["Speech"] + list(group["sources"])
+            scores = np.zeros((1, len(names)), dtype=float)
+            scores[0, names.index(group["sources"][0])] = 0.9
+            events = aggregate_events(
+                scores, names, 2000, merge_gap_ms=50, min_event_ms=100
+            )
+            self.assertIn(
+                label, [event["label"] for event in events], f"{label} 未识别"
+            )
+
     def test_invalid_score_shape_is_rejected(self):
         with self.assertRaises(ValueError):
             aggregate_events(np.zeros((3, 2)), CLASS_NAMES, 1000)

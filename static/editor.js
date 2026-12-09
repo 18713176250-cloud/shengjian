@@ -12,7 +12,6 @@ const timelineCanvas = document.querySelector("#timeline-canvas");
 const timelineRuler = document.querySelector("#timeline-ruler");
 const timelineTracks = document.querySelector("#timeline-tracks");
 const playhead = document.querySelector("#timeline-playhead");
-const zoomInput = document.querySelector("#zoom");
 const emotionWrap = document.querySelector("#emotion-wrap");
 const emotionSvg = document.querySelector("#emotion-svg");
 const timeReadout = document.querySelector("#time-readout");
@@ -24,12 +23,83 @@ let emotionPoints = [];
 let chapters = [];
 let lexicon = [];
 let selectedId = null;
+let bulkSampleVisible = false;
 let activeKind = "all";
 let pxPerSecond = 90;
 let saveTimer = null;
 let dragState = null;
 
 const kindLabels = { speech: "对白", sound: "音效", music: "音乐", singing: "唱歌" };
+const EVENT_DISPLAY_MS = 4000;
+const EVENT_LONG_MS = 8000;
+const TWO_LINE_BREAKS = new Set("，。！？；：、,.!?;:".split(""));
+
+function speechStarts() {
+  return (data?.cues || [])
+    .filter(cue => cue.type === "speech" && cue.visible !== false)
+    .map(cue => Number(cue.start_ms))
+    .sort((a, b) => a - b);
+}
+
+function cueDisplayWindows(cue, starts) {
+  const start = Number(cue.start_ms);
+  const end = Number(cue.end_ms);
+  if (end <= start) return [];
+  if (cue.type !== "event") return [[start, end]];
+  const firstWindowEnd = windowStart => {
+    let windowEnd = Math.min(end, windowStart + EVENT_DISPLAY_MS);
+    const next = starts.find(value => value > windowStart + 300);
+    if (next !== undefined && next < windowEnd) windowEnd = next;
+    return Math.max(windowStart + 1, windowEnd);
+  };
+  if (end - start <= EVENT_LONG_MS) return [[start, firstWindowEnd(start)]];
+  const first = [start, firstWindowEnd(start)];
+  const tailStart = Math.max(first[1], end - EVENT_DISPLAY_MS);
+  const second = [tailStart, end];
+  return second[1] > second[0] && second[0] >= first[1] ? [first, second] : [first];
+}
+
+function wrapTwoLines(text) {
+  const value = String(text || "").trim();
+  if (!value) return "";
+  if (value.includes("\n")) return value.split("\n").slice(0, 2).join("\n");
+  if (value.length <= 18) return value;
+  const middle = value.length / 2;
+  const punct = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (TWO_LINE_BREAKS.has(value[index]) && index + 1 >= 2 && index + 1 <= value.length - 2) {
+      punct.push(index + 1);
+    }
+  }
+  const spaces = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === " " && index >= 2 && index <= value.length - 2) spaces.push(index);
+  }
+  const nearest = list => list.reduce((best, item) => (
+    Math.abs(item - middle) < Math.abs(best - middle) ? item : best
+  ));
+  if (spaces.length && (!punct.length || Math.abs(nearest(spaces) - middle) < Math.abs(nearest(punct) - middle))) {
+    const cut = nearest(spaces);
+    return `${value.slice(0, cut).trim()}\n${value.slice(cut + 1).trim()}`;
+  }
+  let cut = punct.length ? nearest(punct) : Math.round(middle);
+  cut = Math.max(2, Math.min(value.length - 2, cut));
+  return `${value.slice(0, cut).trim()}\n${value.slice(cut).trim()}`;
+}
+
+function syncRangeOutputs() {
+  const bindings = [
+    ["bg-opacity", "bg-opacity-value", value => `${Math.round(Number(value) * 100)}%`],
+    ["pos-x", "pos-x-value", value => `${Math.round(Number(value) * 100)}%`],
+    ["pos-y", "pos-y-value", value => `${Math.round(Number(value) * 100)}%`],
+    ["max-width", "max-width-value", value => `${Math.round(Number(value) * 100)}%`]
+  ];
+  for (const [inputId, outputId, format] of bindings) {
+    const input = document.querySelector(`#${inputId}`);
+    const output = document.querySelector(`#${outputId}`);
+    if (input && output) output.textContent = format(input.value);
+  }
+}
 
 function showError(message) {
   editorError.textContent = message;
@@ -132,6 +202,7 @@ function renderInspector() {
   document.querySelector("#align").value = style.align || "center";
   document.querySelector("#pos-x").value = Number(style.x || 0.5);
   document.querySelector("#pos-y").value = Number(style.y || 0.87);
+  document.querySelector("#max-width").value = Number(style.max_width || 0.8);
   document.querySelector("#bold").checked = Boolean(Number(style.bold || 0));
   document.querySelector("#start-ms").value = cue ? cue.start_ms : "";
   document.querySelector("#end-ms").value = cue ? cue.end_ms : "";
@@ -144,6 +215,7 @@ function renderInspector() {
   document.querySelector("#frame-info").textContent = cue
     ? `起始帧 ${Math.round(cue.start_ms / 1000 * fps)} · 结束帧 ${Math.round(cue.end_ms / 1000 * fps)} · ${fps.toFixed(2)} fps`
     : "未选择字幕";
+  syncRangeOutputs();
 }
 function styleValue(key, value) {
   const cue = selectedCue();
@@ -152,40 +224,81 @@ function styleValue(key, value) {
   } else {
     data.default_style[key] = value;
   }
-  markDirty();
+markDirty();
+  syncRangeOutputs();
   renderPreview();
   renderTimeline();
 }
-
 function createSubtitleBox(cue, selected) {
   const style = effectiveStyle(cue);
   const box = document.createElement("div");
   box.className = "subtitle-box" + (selected ? " selected" : "");
-  box.textContent = cue.text;
+  box.textContent = cue.type === "event" ? cue.text : wrapTwoLines(cue.text);
   box.style.left = `${Number(style.x || 0.5) * 100}%`;
   box.style.top = `${Number(style.y || 0.87) * 100}%`;
-  box.style.maxWidth = `${Number(style.max_width || 0.9) * 100}%`;
+  const rawMaxWidth = Number(style.max_width || 0.8);
+  box.style.maxWidth = `${Math.min(1, Math.max(0.3, rawMaxWidth)) * 100}%`;
   const scale = (video.clientWidth || 1) / (data.canvas?.width || 1920);
-  box.style.fontSize = `${Math.max(12, Number(style.font_size || 44) * scale)}px`;
+  const fontBoost = selected ? 1.35 : 1.25;
+  box.style.fontSize = `${Math.max(selected ? 22 : 20, Number(style.font_size || 44) * scale * fontBoost)}px`;
   box.style.fontFamily = style.font_family || "Microsoft YaHei";
   box.style.color = style.color || "#fff";
+  box.style.fontWeight = Number(style.bold || 0) ? "800" : "600";
   box.style.background = Number(style.background_opacity || 0) > 0
     ? hexToRgba(style.background_color || "#000", Number(style.background_opacity)) : "transparent";
   const outline = Number(style.outline_width || 0);
   box.style.textShadow = outline > 0
     ? `0 0 ${outline * 2}px ${style.outline_color || "#000"}, 1px 1px 2px ${style.outline_color || "#000"}` : "none";
-  if (selected) {
+  if (cue.__sample) {
+    // 批量预览示例：不绑定任何交互
+  } else if (selected) {
     const handle = document.createElement("span");
     handle.className = "resize-handle";
     handle.addEventListener("pointerdown", event => startResize(event, cue));
     box.appendChild(handle);
+    const widthHandle = document.createElement("span");
+    widthHandle.className = "width-handle";
+    widthHandle.addEventListener("pointerdown", event => startResizeWidth(event, cue));
+    box.appendChild(widthHandle);
     box.addEventListener("pointerdown", event => startMove(event, cue, box));
+    box.addEventListener("click", event => event.stopPropagation());
   } else {
-    box.addEventListener("click", () => selectCue(cue.id));
+    box.addEventListener("click", event => {
+      event.stopPropagation();
+      selectCue(cue.id);
+    });
   }
   return box;
 }
+
+function createEventLabel(cue, solo) {
+  const style = effectiveStyle(cue);
+  const box = document.createElement("div");
+  box.className = `event-label ${cue.kind}` + (solo ? " solo" : "");
+  box.textContent = cue.text;
+  box.style.left = `${Number(style.x || 0.5) * 100}%`;
+  const y = solo ? Number(style.y || 0.87) : Math.max(0.06, Number(style.y || 0.87) - 0.09);
+  box.style.top = `${y * 100}%`;
+  const scale = (video.clientWidth || 1) / (data.canvas?.width || 1920);
+  const size = Math.max(14, Number(style.font_size || 44) * scale * (solo ? 1 : 0.78));
+  box.style.fontSize = `${size}px`;
+  box.style.maxWidth = `${Math.min(1, Math.max(0.3, Number(style.max_width || 0.8))) * 100}%`;
+  if (!cue.__sample) {
+    box.addEventListener("click", event => {
+      event.stopPropagation();
+      selectCue(cue.id);
+    });
+  }
+  return box;
+}
+
 function renderPreview() {
+  if (!data) return;
+  const bulkPanel = document.querySelector("#bulk-panel");
+  if (bulkPanel && bulkPanel.open && bulkSampleVisible) {
+    renderBulkSample();
+    return;
+  }
   subtitleLayer.replaceChildren();
   const timeMs = video.currentTime * 1000;
   const cue = selectedCue();
@@ -193,12 +306,55 @@ function renderPreview() {
     subtitleLayer.appendChild(createSubtitleBox(cue, true));
     return;
   }
-  const active = (data.cues || []).filter(item => item.visible !== false && timeMs >= item.start_ms && timeMs <= item.end_ms);
-  const unique = new Map();
-  for (const item of active) {
-    if (!unique.has(item.text)) unique.set(item.text, item);
+  const starts = speechStarts();
+  const active = (data.cues || []).filter(item => {
+    if (item.visible === false) return false;
+    return cueDisplayWindows(item, starts).some(([start, end]) => timeMs >= start && timeMs <= end);
+  });
+  const speech = active.filter(item => item.type !== "event");
+  const events = active.filter(item => item.type === "event");
+  if (speech.length) {
+    const primary = speech[0];
+    const merged = speech.length === 1
+      ? primary
+      : Object.assign({}, primary, { text: speech.map(item => item.text).join(" ") });
+    subtitleLayer.appendChild(createSubtitleBox(merged, false));
+    for (const event of events) subtitleLayer.appendChild(createEventLabel(event, false));
+    return;
   }
-  for (const item of unique.values()) subtitleLayer.appendChild(createSubtitleBox(item, false));
+  for (const event of events) subtitleLayer.appendChild(createEventLabel(event, true));
+}
+function bulkSampleCue(kind, text) {
+  const cues = (data && data.cues) || [];
+  let pool = cues;
+  try {
+    const scoped = bulkTargets();
+    if (scoped.length) pool = scoped;
+  } catch (error) {
+    pool = cues;
+  }
+  const source = pool.find(cue => cue.kind === kind);
+  const base = Object.assign({}, (source && source.style) || {});
+  let live = {};
+  try {
+    live = bulkStyleFromControls();
+  } catch (error) {
+    live = {};
+  }
+  return {
+    id: `__sample_${kind}`,
+    type: kind === "speech" ? "speech" : "event",
+    kind,
+    text,
+    style: Object.assign(base, live),
+    __sample: true,
+  };
+}
+function renderBulkSample() {
+  if (!data) return;
+  subtitleLayer.replaceChildren();
+  subtitleLayer.appendChild(createSubtitleBox(bulkSampleCue("speech", "示例字幕（宽度可调）"), false));
+  subtitleLayer.appendChild(createEventLabel(bulkSampleCue("sound", "（示例音效）"), true));
 }
 function startMove(event, cue, box) {
   event.preventDefault();
@@ -218,6 +374,7 @@ function startMove(event, cue, box) {
     box.style.top = `${y * 100}%`;
     document.querySelector("#pos-x").value = x.toFixed(3);
     document.querySelector("#pos-y").value = y.toFixed(3);
+    syncRangeOutputs();
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
@@ -250,7 +407,34 @@ function startResize(event, cue) {
   window.addEventListener("pointerup", up);
 }
 
+function startResizeWidth(event, cue) {
+  event.preventDefault();
+  event.stopPropagation();
+  const stage = document.querySelector(".preview-stage").getBoundingClientRect();
+  const startX = event.clientX;
+  const style = effectiveStyle(cue);
+  const origin = Number(style.max_width || 0.8);
+  const move = moveEvent => {
+    const delta = (moveEvent.clientX - startX) / Math.max(1, stage.width);
+    const value = Math.max(0.3, Math.min(1, origin + delta));
+    const rounded = Math.round(value * 100) / 100;
+    cue.style = Object.assign({}, cue.style || {}, { max_width: rounded });
+    renderPreview();
+    const input = document.querySelector("#max-width");
+    if (input) input.value = String(rounded);
+    syncRangeOutputs();
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    markDirty();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+}
+
 function renderTimeline() {
+  if (!data) return;
   const duration = durationMs();
   const pxPerMs = pxPerSecond / 1000;
   const width = Math.max(900, duration * pxPerMs);
@@ -269,7 +453,7 @@ function renderTimeline() {
   for (let index = 0; index < 3; index += 1) {
     const track = document.createElement("div");
     track.className = "track";
-    track.style.top = `${index * 42}px`;
+    track.style.top = `${index * 46}px`;
     timelineTracks.appendChild(track);
   }
   for (const cue of data.cues || []) {
@@ -278,7 +462,7 @@ function renderTimeline() {
     block.className = `block ${cue.kind}` + (cue.id === selectedId ? " active" : "");
     block.style.left = `${cue.start_ms * pxPerMs}px`;
     block.style.width = `${Math.max(8, (cue.end_ms - cue.start_ms) * pxPerMs)}px`;
-    block.style.top = `${(rows[cue.kind] ?? 0) * 42 + 6}px`;
+    block.style.top = `${(rows[cue.kind] ?? 0) * 46 + 8}px`;
     block.title = `${formatTime(cue.start_ms)} → ${formatTime(cue.end_ms)}`;
     block.textContent = String(cue.text).replace(/[♪\[\]（）]/g, "").slice(0, 18);
     const leftHandle = document.createElement("span");
@@ -338,14 +522,16 @@ function updatePlayhead() {
   playhead.style.left = `${timeMs * (pxPerSecond / 1000)}px`;
   timeReadout.textContent = formatTime(timeMs);
   renderPreview();
+  renderEmotionOrb();
 }
 function renderEmotion() {
+  if (!data) return;
   const config = data.emotion || {};
   const visible = config.visible !== false && emotionPoints.length > 0;
   emotionWrap.classList.toggle("visible", visible);
   emotionWrap.classList.toggle("top", config.position === "top");
   emotionWrap.style.setProperty("--emotion-height", `${config.height || 60}px`);
-  if (!visible) { emotionSvg.innerHTML = ""; return; }
+  if (!visible) { emotionSvg.innerHTML = ""; renderEmotionOrb(); return; }
   const width = 1000, height = 100;
   const duration = durationMs();
   let path = `M0 ${height}`;
@@ -357,6 +543,98 @@ function renderEmotion() {
   path += ` L${width} ${height} Z`;
   emotionSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   emotionSvg.innerHTML = `<path d="${path}" fill="${config.color || "#2F80ED"}" opacity="0.35"></path>`;
+  renderEmotionOrb();
+}
+function emotionValueAt(ms) {
+  if (!emotionPoints.length) return 0;
+  const first = emotionPoints[0];
+  if (ms <= first.t_ms) return Number(first.value) || 0;
+  const last = emotionPoints[emotionPoints.length - 1];
+  if (ms >= last.t_ms) return Number(last.value) || 0;
+  let lo = 0;
+  let hi = emotionPoints.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (emotionPoints[mid].t_ms <= ms) lo = mid;
+    else hi = mid;
+  }
+  const a = emotionPoints[lo];
+  const b = emotionPoints[hi];
+  const span = (b.t_ms - a.t_ms) || 1;
+  const ratio = (ms - a.t_ms) / span;
+  const va = Number(a.value) || 0;
+  const vb = Number(b.value) || 0;
+  return va + (vb - va) * ratio;
+}
+function emotionColorAt(value) {
+  if (value >= 0.8) return "#ff4136";
+  if (value >= 0.62) return "#b06bff";
+  if (value >= 0.45) return "#38bdf8";
+  return "rgba(255,255,255,.28)";
+}
+const ORB_TICKS = 60;
+let orbDialReady = false;
+function initOrbDial() {
+  const ticks = document.querySelector("#orb-ticks");
+  const wave = document.querySelector("#orb-wave");
+  if (!ticks || !wave || orbDialReady) return;
+  const lines = [];
+  for (let i = 0; i < ORB_TICKS; i += 1) {
+    const angle = (i / ORB_TICKS) * Math.PI * 2 - Math.PI / 2;
+    const x1 = (60 + Math.cos(angle) * 44).toFixed(1);
+    const y1 = (60 + Math.sin(angle) * 44).toFixed(1);
+    const x2 = (60 + Math.cos(angle) * 51).toFixed(1);
+    const y2 = (60 + Math.sin(angle) * 51).toFixed(1);
+    lines.push(
+      `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ` +
+        `stroke="rgba(255,255,255,.22)" stroke-width="3" stroke-linecap="round"></line>`
+    );
+  }
+  ticks.innerHTML = lines.join("");
+  const bars = [];
+  for (let i = 0; i < 13; i += 1) {
+    bars.push(
+      `<rect x="${42 + i * 3}" y="84" width="2" height="4" rx="1" ` +
+        `fill="rgba(255,255,255,.55)"></rect>`
+    );
+  }
+  wave.innerHTML = bars.join("");
+  orbDialReady = true;
+}
+function emotionMoodAt(value) {
+  if (value >= 0.8) return "激动";
+  if (value >= 0.62) return "紧张";
+  if (value >= 0.45) return "活跃";
+  return "平静";
+}
+function renderEmotionOrb() {
+  const orb = document.querySelector("#emotion-orb");
+  if (!orb || !data) return;
+  const enabled = (data.emotion || {}).visible !== false && emotionPoints.length > 0;
+  orb.style.display = enabled ? "grid" : "none";
+  if (!enabled) return;
+  initOrbDial();
+  const value = Math.max(0, Math.min(1, emotionValueAt(video.currentTime * 1000)));
+  const color = emotionColorAt(value);
+  const neutral = color === "rgba(255,255,255,.28)";
+  const lit = Math.round(value * ORB_TICKS);
+  document.querySelectorAll("#orb-ticks line").forEach((line, index) => {
+    line.setAttribute("stroke", index < lit ? color : "rgba(255,255,255,.22)");
+  });
+  const mood = document.querySelector("#orb-mood");
+  if (mood) {
+    mood.textContent = emotionMoodAt(value);
+    mood.style.color = neutral ? "#ffffff" : color;
+  }
+  const valueEl = document.querySelector("#orb-value");
+  if (valueEl) valueEl.textContent = `${Math.round(value * 100)}%`;
+  const phase = video.currentTime * 6;
+  document.querySelectorAll("#orb-wave rect").forEach((bar, index) => {
+    const amp = 3 + Math.abs(Math.sin(phase + index * 0.7)) * value * 12;
+    bar.setAttribute("height", amp.toFixed(1));
+    bar.setAttribute("y", (88 - amp).toFixed(1));
+    bar.setAttribute("fill", neutral ? "rgba(255,255,255,.55)" : color);
+  });
 }
 function renderChapters() {
   const box = document.querySelector("#chapter-list");
@@ -534,7 +812,7 @@ async function init() {
     project = result;
     document.querySelector("#project-title").textContent = project.original_filename;
     video.src = project.video_url;
-    document.querySelector("#back-link").href = `/projects/${projectId}`;
+    document.querySelector("#back-link").href = "/";
 
     const [projectResponse, themeResponse] = await Promise.all([
       fetch(`/api/projects/${projectId}/subtitle-project`, { cache: "no-store" }),
@@ -587,6 +865,7 @@ bindStyleInput("#bg-opacity", "background_opacity", value => Number(value));
 bindStyleInput("#align", "align");
 bindStyleInput("#pos-x", "x", value => Number(value));
 bindStyleInput("#pos-y", "y", value => Number(value));
+bindStyleInput("#max-width", "max_width", value => Number(value));
 bindStyleInput("#bold", "bold", value => (value ? 1 : 0));
 document.querySelector("#cue-text").addEventListener("input", event => {
   const cue = selectedCue();
@@ -673,20 +952,403 @@ document.querySelector("#export-csv").addEventListener("click", () => {
   const csv = rows.map(row => row.map(value => `"${String(value).replace(/"/g, '""')}"`).join(",")).join("\n");
   downloadFile(`shengjian-${projectId.slice(0, 8)}-events.csv`, "\ufeff" + csv, "text/csv");
 });
-zoomInput.addEventListener("input", event => {
-  pxPerSecond = Number(event.target.value);
+const timelineScroll = document.querySelector("#timeline-scroll");
+timelineScroll.addEventListener("wheel", event => {
+  event.preventDefault();
+  const factor = Math.exp(-event.deltaY * 0.0015);
+  pxPerSecond = Math.max(20, Math.min(400, pxPerSecond * factor));
   renderTimeline();
   renderEmotion();
-});
+}, { passive: false });
 video.addEventListener("timeupdate", updatePlayhead);
 video.addEventListener("seeked", updatePlayhead);
 video.addEventListener("loadedmetadata", () => { renderPreview(); renderTimeline(); renderEmotion(); });
+video.addEventListener("play", () => {
+  if (selectedId) selectCue(null);
+});
 window.addEventListener("resize", renderPreview);
+const previewStageEl = document.querySelector(".preview-stage");
+if (previewStageEl) {
+  previewStageEl.addEventListener("click", () => {
+    if (selectedId) selectCue(null);
+  });
+}
+const bulkPanelEl = document.querySelector("#bulk-panel");
+if (bulkPanelEl) {
+  bulkPanelEl.addEventListener("toggle", () => {
+    if (bulkPanelEl.open) {
+      bulkSampleVisible = true;
+      if (selectedId) selectedId = null;
+    }
+    renderPreview();
+  });
+}
 window.addEventListener("keydown", event => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) return;
   if (event.code === "Space") { event.preventDefault(); video.paused ? video.play() : video.pause(); }
+  if (event.code === "Escape") { event.preventDefault(); selectCue(null); }
   if (event.code === "Delete" || event.code === "Backspace") { event.preventDefault(); deleteCue(); }
-  if (event.code === "ArrowLeft") { event.preventDefault(); video.currentTime = Math.max(0, video.currentTime - 1 / (data.canvas?.fps || 30)); }
-  if (event.code === "ArrowRight") { event.preventDefault(); video.currentTime = Math.min(video.duration || 0, video.currentTime + 1 / (data.canvas?.fps || 30)); }
+  const arrowCue = selectedCue();
+  const dx = event.code === "ArrowLeft" ? -1 : event.code === "ArrowRight" ? 1 : 0;
+  const dy = event.code === "ArrowUp" ? -1 : event.code === "ArrowDown" ? 1 : 0;
+  if (arrowCue && (dx || dy)) {
+    event.preventDefault();
+    const step = event.shiftKey ? 0.002 : 0.01;
+    const style = effectiveStyle(arrowCue);
+    arrowCue.style = Object.assign({}, arrowCue.style || {});
+    if (dx) arrowCue.style.x = Math.max(0, Math.min(1, Number(style.x || 0.5) + dx * step));
+    if (dy) arrowCue.style.y = Math.max(0, Math.min(1, Number(style.y || 0.87) + dy * step));
+    markDirty();
+    renderInspector();
+    renderPreview();
+    renderTimeline();
+  } else if (dx) {
+    event.preventDefault();
+    const step = dx / (data.canvas?.fps || 30);
+    video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + step));
+  }
 });
+// ⚠️ 临时：验证声音事件映射效果用，项目完成前删除本函数与下方绑定。
+async function refreshEvents() {
+  const button = document.querySelector("#refresh-events");
+  if (button) button.disabled = true;
+  saveStatus.textContent = "正在重新识别声音事件…";
+  try {
+    const response = await fetch(`/api/projects/${projectId}/refresh-events`, { method: "POST" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "重新识别失败");
+    data = result.data;
+    selectedId = null;
+    saveStatus.textContent = `已重新识别 · ${result.event_count} 条`;
+    renderCueList();
+    renderInspector();
+    renderPreview();
+    renderTimeline();
+    renderEmotion();
+  } catch (error) {
+    saveStatus.textContent = "重新识别失败";
+    showError(error.message);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+document.querySelector("#refresh-events").addEventListener("click", refreshEvents);
+
+// 分享：在线观看链接 + 二维码（SVG），他人扫码即可观赏放映。
+async function openShare() {
+  const panel = document.querySelector("#share-panel");
+  const qr = document.querySelector("#share-qr");
+  const link = document.querySelector("#share-link");
+  const visit = document.querySelector("#share-visit");
+  panel.classList.remove("hidden");
+  qr.innerHTML = "<span class='share-hint'>正在生成…</span>";
+  try {
+    const response = await fetch(`/api/projects/${projectId}/share`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "分享链接生成失败");
+    link.value = result.url;
+    visit.href = result.url;
+    if (result.qr_svg) {
+      qr.innerHTML = result.qr_svg;
+    } else {
+      qr.innerHTML = "<span class='share-hint'>二维码组件未安装（pip install qrcode），可直接复制链接分享。</span>";
+    }
+  } catch (error) {
+    qr.innerHTML = `<span class='share-hint'>${error.message}</span>`;
+  }
+}
+function closeShare() {
+  document.querySelector("#share-panel").classList.add("hidden");
+}
+document.querySelector("#share-open").addEventListener("click", openShare);
+document.querySelector("#share-close").addEventListener("click", closeShare);
+document.querySelector("#share-panel").addEventListener("click", event => {
+  if (event.target === event.currentTarget) closeShare();
+});
+document.querySelector("#share-copy").addEventListener("click", async () => {
+  const link = document.querySelector("#share-link");
+  try {
+    await navigator.clipboard.writeText(link.value);
+    saveStatus.textContent = "链接已复制";
+  } catch (error) {
+    link.select();
+    saveStatus.textContent = "请手动复制链接";
+  }
+});
+
+function bulkEl(id) {
+  return document.querySelector(id);
+}
+function bulkLabelMatch(cue, label) {
+  if (!label) return false;
+  return (cue.label || "") === label || (cue.text || "").includes(label);
+}
+function bulkTargets() {
+  if (!data || !Array.isArray(data.cues)) return [];
+  const scope = bulkEl("#bulk-scope").value;
+  if (scope === "all") return data.cues.slice();
+  if (scope === "label") {
+    const label = (bulkEl("#bulk-label").value || "").trim();
+    return data.cues.filter(cue => bulkLabelMatch(cue, label));
+  }
+  if (scope.startsWith("kind:")) {
+    const kind = scope.slice(5);
+    return data.cues.filter(cue => cue.kind === kind);
+  }
+  return data.cues.slice();
+}
+function bulkFinished(targets) {
+  markDirty();
+  renderCueList();
+  renderInspector();
+  renderPreview();
+  renderTimeline();
+  saveStatus.textContent = `已修改 ${targets.length} 条（未保存）`;
+}
+function bulkApply(apply) {
+  const targets = bulkTargets();
+  if (!targets.length) {
+    saveStatus.textContent = "该范围内没有字幕";
+    return;
+  }
+  targets.forEach(cue => {
+    cue.style = Object.assign({}, cue.style || {});
+    apply(cue);
+  });
+  bulkFinished(targets);
+}
+function bulkStyle(updates) {
+  bulkApply(cue => Object.assign(cue.style, updates));
+}
+function clampValue(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+function bulkStyleFromControls() {
+  const raw = id => document.querySelector(id).value;
+  const num = (id, fallback) => {
+    const parsed = Number(raw(id));
+    return Number.isNaN(parsed) ? fallback : parsed;
+  };
+  const updates = {
+    font_size: clampValue(num("#bulk-font-size", 44), 8, 200),
+    color: raw("#bulk-color"),
+    outline_color: raw("#bulk-outline-color"),
+    outline_width: clampValue(num("#bulk-outline-width", 0), 0, 20),
+    background_color: raw("#bulk-bg-color"),
+    background_opacity: clampValue(num("#bulk-bg-opacity", 0), 0, 1),
+    align: raw("#bulk-align"),
+    bold: document.querySelector("#bulk-bold").checked ? 1 : 0,
+    x: clampValue(num("#bulk-pos-x", 0.5), 0, 1),
+    y: clampValue(num("#bulk-pos-y", 0.87), 0, 1),
+  };
+  const family = (raw("#bulk-font-family") || "").trim();
+  if (family) updates.font_family = family;
+  return updates;
+}
+function applyBulkAll() {
+  const targets = bulkTargets();
+  if (!targets.length) {
+    saveStatus.textContent = "该范围内没有字幕";
+    return;
+  }
+  const styleUpdates = bulkStyleFromControls();
+  const visibility = bulkEl("#bulk-visibility").value;
+  const prefix = bulkEl("#bulk-text-prefix").value || "";
+  const suffix = bulkEl("#bulk-text-suffix").value || "";
+  const offset = Number(bulkEl("#bulk-time-offset").value) || 0;
+  const scale = Number(bulkEl("#bulk-time-scale").value) || 1;
+  targets.forEach(cue => {
+    cue.style = Object.assign({}, cue.style || {}, styleUpdates);
+    if (visibility === "show") cue.visible = true;
+    if (visibility === "hide") cue.visible = false;
+    if (prefix || suffix) cue.text = `${prefix}${cue.text || ""}${suffix}`;
+    if (offset || scale !== 1) {
+      const start = Math.max(0, Math.round((cue.start_ms || 0) * scale + offset));
+      const end = Math.round((cue.end_ms || 0) * scale + offset);
+      cue.start_ms = start;
+      cue.end_ms = Math.max(start + 1, end);
+    }
+  });
+  bulkSampleVisible = false;
+  bulkFinished(targets);
+}
+bulkEl("#bulk-apply-all").addEventListener("click", applyBulkAll);
+bulkEl("#bulk-apply-kind-color").addEventListener("click", () => {
+  const palette = { speech: "#ffffff", sound: "#ffd166", music: "#b06bff", singing: "#38bdf8" };
+  bulkSampleVisible = false;
+  bulkApply(cue => {
+    cue.style.color = palette[cue.kind] || "#ffffff";
+  });
+});
+bulkEl("#bulk-apply-label-color").addEventListener("click", () => {
+  if (!data || !Array.isArray(data.cues)) return;
+  const label = (bulkEl("#bulk-label").value || "").trim();
+  if (!label) {
+    saveStatus.textContent = "请先填写标签";
+    return;
+  }
+  const color = bulkEl("#bulk-label-color").value;
+  const targets = data.cues.filter(cue => bulkLabelMatch(cue, label));
+  if (!targets.length) {
+    saveStatus.textContent = "没有匹配该标签的字幕";
+    return;
+  }
+  targets.forEach(cue => {
+    cue.style = Object.assign({}, cue.style || {});
+    cue.style.color = color;
+  });
+  bulkSampleVisible = false;
+  bulkFinished(targets);
+});
+const bulkLiveIds = [
+  "#bulk-font-size", "#bulk-font-family", "#bulk-color", "#bulk-outline-color",
+  "#bulk-outline-width", "#bulk-bg-color", "#bulk-bg-opacity", "#bulk-align",
+  "#bulk-bold", "#bulk-pos-x", "#bulk-pos-y", "#bulk-scope", "#bulk-label",
+];
+bulkLiveIds.forEach(id => {
+  const el = document.querySelector(id);
+  if (!el) return;
+  el.addEventListener("input", () => {
+    bulkSampleVisible = true;
+    renderPreview();
+  });
+});
+document.querySelector("#play-all").addEventListener("click", () => {
+  window.open(`/watch/${projectId}`, "_blank", "noopener");
+});
+
+const STYLE_PRESETS = {
+  cinema: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, bold: 1 },
+  night: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFD166", outline_color: "#222222", outline_width: 3, background_color: "#000000", background_opacity: 0.35, bold: 1 },
+  a11y: { font_family: "Arial", font_size: 48, color: "#FFFFFF", outline_color: "#000000", outline_width: 6, background_color: "#000000", background_opacity: 0.65, bold: 1 },
+  warm: { font_family: "SimHei", font_size: 46, color: "#FF9F43", outline_color: "#000000", outline_width: 3, background_color: "#000000", background_opacity: 0.2, bold: 1 },
+  minimal: { font_family: "Noto Sans SC", font_size: 40, color: "#E7EEFB", outline_color: "#000000", outline_width: 0, background_color: "#000000", background_opacity: 0, bold: 0 },
+};
+function applyPresetStyle(preset, label) {
+  if (!data || !preset) return;
+  const targets = selectedCue() ? [selectedCue()] : data.cues.slice();
+  if (!targets.length) {
+    saveStatus.textContent = "没有可应用的字幕";
+    return;
+  }
+  targets.forEach(cue => {
+    cue.style = Object.assign({}, cue.style || {}, preset);
+  });
+  markDirty();
+  renderCueList();
+  renderInspector();
+  renderPreview();
+  renderTimeline();
+  saveStatus.textContent = `已应用预设「${label}」到 ${targets.length} 条`;
+}
+document.querySelector("#preset-row").addEventListener("click", event => {
+  const button = event.target.closest("[data-preset]");
+  if (!button) return;
+  applyPresetStyle(STYLE_PRESETS[button.dataset.preset], button.textContent);
+});
+const CUSTOM_PRESETS_KEY = "shengjian:customPresets";
+function loadCustomPresets() {
+  try {
+    const list = JSON.parse(localStorage.getItem(CUSTOM_PRESETS_KEY) || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch (error) {
+    return [];
+  }
+}
+function saveCustomPresets(list) {
+  try {
+    localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list));
+  } catch (error) {
+    saveStatus.textContent = "本地存储不可用，预设未保存";
+  }
+}
+function renderCustomPresets() {
+  const row = document.querySelector("#custom-preset-row");
+  if (!row) return;
+  const presets = loadCustomPresets();
+  row.replaceChildren();
+  presets.forEach((item, index) => {
+    const wrap = document.createElement("span");
+    wrap.className = "preset-wrap";
+    const btn = document.createElement("button");
+    btn.className = "preset-btn";
+    btn.type = "button";
+    btn.dataset.customPreset = String(index);
+    btn.textContent = item.name;
+    const del = document.createElement("button");
+    del.className = "preset-del";
+    del.type = "button";
+    del.dataset.presetDelete = String(index);
+    del.textContent = "×";
+    wrap.appendChild(btn);
+    wrap.appendChild(del);
+    row.appendChild(wrap);
+  });
+}
+function currentStyleSnapshot() {
+  const cue = selectedCue();
+  const style = cue ? effectiveStyle(cue) : (data.default_style || {});
+  const keys = ["font_family", "font_size", "color", "outline_color", "outline_width",
+    "background_color", "background_opacity", "align", "bold", "x", "y", "max_width"];
+  const snapshot = {};
+  keys.forEach(key => {
+    if (style[key] !== undefined) snapshot[key] = style[key];
+  });
+  return snapshot;
+}
+document.querySelector("#custom-preset-row").addEventListener("click", event => {
+  const del = event.target.closest("[data-preset-delete]");
+  if (del) {
+    const list = loadCustomPresets();
+    list.splice(Number(del.dataset.presetDelete), 1);
+    saveCustomPresets(list);
+    renderCustomPresets();
+    return;
+  }
+  const btn = event.target.closest("[data-custom-preset]");
+  if (!btn) return;
+  const item = loadCustomPresets()[Number(btn.dataset.customPreset)];
+  if (item) applyPresetStyle(item.style, item.name);
+});
+document.querySelector("#preset-save").addEventListener("click", () => {
+  const name = (document.querySelector("#preset-name").value || "").trim();
+  if (!name) {
+    saveStatus.textContent = "请填写预设名";
+    return;
+  }
+  const list = loadCustomPresets();
+  list.push({ name, style: currentStyleSnapshot() });
+  saveCustomPresets(list);
+  renderCustomPresets();
+  document.querySelector("#preset-name").value = "";
+  saveStatus.textContent = `已保存预设「${name}」`;
+});
+renderCustomPresets();
+document.querySelectorAll("[data-pos-x],[data-pos-y]").forEach(button => {
+  button.addEventListener("click", () => {
+    const cue = selectedCue();
+    if (!cue) {
+      saveStatus.textContent = "请先选中字幕后调整位置";
+      return;
+    }
+    cue.style = Object.assign({}, cue.style || {});
+    if (button.dataset.posX !== undefined) cue.style.x = Number(button.dataset.posX);
+    if (button.dataset.posY !== undefined) cue.style.y = Number(button.dataset.posY);
+    markDirty();
+    renderInspector();
+    renderPreview();
+    renderTimeline();
+    saveStatus.textContent = "已调整位置";
+  });
+});
+
+document.querySelector("#open-bulk").addEventListener("click", () => {
+  const panel = document.querySelector("#bulk-panel");
+  if (!panel) return;
+  panel.open = true;
+  bulkSampleVisible = true;
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  renderPreview();
+});
+
 init();

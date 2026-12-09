@@ -1,3 +1,4 @@
+import math
 import re
 from typing import Any
 
@@ -158,6 +159,165 @@ _CLAUSE_BREAK = re.compile(r"[，。！？；：、,!?;:]")
 def split_text_clauses(text: str) -> list[str]:
     parts = [part.strip() for part in _CLAUSE_BREAK.split(text)]
     return [part for part in parts if part]
+
+
+# 播放字幕的阅读节奏：每屏 8–12 个字，最多两行，每行不超过 12 个字（尽量单行横排）。
+DISPLAY_MIN_CHARS = 8
+DISPLAY_MAX_CHARS = 12
+DISPLAY_LINE_CHARS = 12
+_CLAUSE_WITH_PUNCT = re.compile(rf"[^{_PUNCTUATION}]*[{_PUNCTUATION}]?")
+_TWO_LINE_BREAKS = set(_PUNCTUATION)
+
+
+def _hard_split(text: str, max_chars: int) -> list[str]:
+    """把超长文本均衡切成长度不超过 max_chars 的片段，英文优先按词切分。"""
+    if " " in text:
+        chunks: list[str] = []
+        current = ""
+        for word in text.split():
+            candidate = f"{current} {word}".strip()
+            if current and len(candidate) > max_chars:
+                chunks.append(current)
+                current = word
+            else:
+                current = candidate
+            if len(current) > max_chars:
+                chunks.extend(_balanced_split(current, max_chars))
+                current = ""
+        if current:
+            chunks.append(current)
+        return [chunk.strip() for chunk in chunks if chunk.strip()]
+    return _balanced_split(text, max_chars)
+
+
+def _balanced_split(text: str, max_chars: int) -> list[str]:
+    count = max(1, math.ceil(len(text) / max_chars))
+    size = max(1, math.ceil(len(text) / count))
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def _merge_text(left: str, right: str) -> str:
+    if (
+        left
+        and right
+        and left[-1].isascii()
+        and left[-1].isalnum()
+        and right[0].isascii()
+        and right[0].isalnum()
+    ):
+        return f"{left} {right}"
+    return f"{left}{right}"
+
+
+def _split_plain_text(text: str, min_chars: int, max_chars: int) -> list[str]:
+    if len(text) <= max_chars:
+        return [text]
+    clauses = [
+        match.group(0).strip()
+        for match in _CLAUSE_WITH_PUNCT.finditer(text)
+        if match.group(0).strip()
+    ]
+    if not clauses:
+        clauses = [text]
+
+    chunks: list[str] = []
+    current = ""
+    for clause in clauses:
+        if len(clause) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_hard_split(clause, max_chars))
+            continue
+        if not current:
+            current = clause
+        elif len(current) + len(clause) <= max_chars:
+            current += clause
+        else:
+            chunks.append(current)
+            current = clause
+    if current:
+        chunks.append(current)
+
+    # 末尾过短时优先与前一块合并，避免出现只有一两个字的孤立字幕。
+    if (
+        len(chunks) >= 2
+        and len(chunks[-1]) < min_chars
+        and len(_merge_text(chunks[-2], chunks[-1])) <= max_chars
+    ):
+        chunks[-2] = _merge_text(chunks[-2], chunks[-1])
+        chunks.pop()
+
+    merged: list[str] = []
+    for chunk in chunks:
+        if (
+            merged
+            and len(merged[-1]) < min_chars
+            and len(_merge_text(merged[-1], chunk)) <= max_chars
+        ):
+            merged[-1] = _merge_text(merged[-1], chunk)
+        else:
+            merged.append(chunk)
+    return [chunk for chunk in merged if chunk]
+
+
+def split_cue_text(
+    text: str,
+    min_chars: int = DISPLAY_MIN_CHARS,
+    max_chars: int = DISPLAY_MAX_CHARS,
+) -> list[str]:
+    """把一段识别文本拆成每屏 8–12 个字的字幕片段。"""
+    value = str(text or "").strip()
+    if not value:
+        return []
+    singing = value.startswith("♪") or value.endswith("♪")
+    if singing:
+        inner = value.strip("♪").strip()
+        if not inner:
+            return [value]
+        return [f"♪{piece}♪" for piece in _split_plain_text(inner, min_chars, max_chars)]
+    return _split_plain_text(value, min_chars, max_chars)
+
+
+def wrap_two_lines(text: str, line_chars: int = DISPLAY_LINE_CHARS) -> str:
+    """把一条字幕排成最多两行；短文本保持一行。"""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    if "\n" in value:
+        lines = [line.strip() for line in value.splitlines() if line.strip()]
+        return "\n".join(lines[:2])
+    if len(value) <= line_chars:
+        return value
+
+    middle = len(value) / 2
+    candidates = [
+        index + 1
+        for index, char in enumerate(value)
+        if char in _TWO_LINE_BREAKS and 2 <= index + 1 <= len(value) - 2
+    ]
+    space_candidates = [
+        index
+        for index, char in enumerate(value)
+        if char == " " and 2 <= index <= len(value) - 2
+    ]
+    if space_candidates and (
+        not candidates
+        or min(abs(index - middle) for index in space_candidates)
+        < min(abs(index - middle) for index in candidates)
+    ):
+        cut = min(space_candidates, key=lambda index: abs(index - middle))
+        first = value[:cut].strip()
+        second = value[cut + 1 :].strip()
+    else:
+        if candidates:
+            cut = min(candidates, key=lambda index: abs(index - middle))
+        else:
+            cut = int(round(middle))
+        cut = max(2, min(len(value) - 2, cut))
+        first = value[:cut].strip()
+        second = value[cut:].strip()
+    return f"{first}\n{second}" if first and second else value
 
 
 def event_display_text(event: dict[str, Any]) -> str:

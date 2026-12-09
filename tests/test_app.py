@@ -390,6 +390,62 @@ class ApiFlowTests(unittest.TestCase):
         detail = self.client.get(f"/api/projects/{project['id']}").json()
         self.assertEqual(detail["latest_render_task"]["task_type"], "render_video")
 
+    @patch("app.main.singing.enrich_segments")
+    @patch("app.main.audio_events.detect_events", return_value=[])
+    @patch("app.main.cloud.transcribe_wav")
+    @patch("app.main.cloud.is_cloud_configured", return_value=True)
+    def test_start_pipeline_extracts_then_transcribes(
+        self, _configured_mock, transcribe_mock, _events_mock, singing_mock
+    ):
+        transcribe_mock.return_value = [
+            {"start_ms": 0, "end_ms": 1500, "text": "你好"},
+            {"start_ms": 1500, "end_ms": 3000, "text": "世界"},
+        ]
+        singing_mock.side_effect = lambda audio, segments, events: segments
+        project = database.create_project(
+            "一键流程.mp4", f"{uuid.uuid4()}.mp4", 10, 640, 360, 100
+        )
+
+        async def write_test_audio(_, audio_path):
+            with wave.open(str(audio_path), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(16000)
+                output.writeframes(b"\x00\x00" * 160)
+
+        with patch("app.main.extract_audio", new_callable=AsyncMock) as extract_mock:
+            extract_mock.side_effect = write_test_audio
+            response = self.client.post(f"/api/projects/{project['id']}/start")
+        self.assertEqual(response.status_code, 202, response.text)
+
+        detail = self.client.get(f"/api/projects/{project['id']}").json()
+        self.assertEqual(detail["status"], "transcribed")
+        self.assertTrue(detail["has_audio"])
+        self.assertEqual(detail["segment_count"], 2)
+        self.assertEqual(detail["latest_audio_task"]["status"], "succeeded")
+        self.assertEqual(detail["latest_transcription_task"]["status"], "succeeded")
+
+    def test_project_page_redirects_transcribed_project_to_editor(self):
+        project = self.create_audio_ready_project()
+        database.replace_segments(
+            project["id"], [{"start_ms": 0, "end_ms": 1000, "text": "你好"}]
+        )
+        response = self.client.get(
+            f"/projects/{project['id']}", follow_redirects=False
+        )
+        self.assertEqual(response.status_code, 307)
+        self.assertTrue(response.headers["location"].endswith("/editor"))
+
+    def test_start_returns_existing_transcription_without_new_task(self):
+        project = self.create_audio_ready_project()
+        database.replace_segments(
+            project["id"], [{"start_ms": 0, "end_ms": 1000, "text": "你好"}]
+        )
+        with patch("app.main.database.create_task") as create_mock:
+            response = self.client.post(f"/api/projects/{project['id']}/start")
+        self.assertEqual(response.status_code, 202)
+        create_mock.assert_not_called()
+
     def test_restart_marks_unfinished_transcription_and_restores_audio(self):
         project = self.create_audio_ready_project()
         task = database.create_task(project["id"], "transcribe")

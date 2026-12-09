@@ -2,7 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.transcript import build_subtitle_items, normalize_singing_text
+from app.transcript import (
+    DISPLAY_MAX_CHARS,
+    build_subtitle_items,
+    normalize_singing_text,
+    split_cue_text,
+    wrap_two_lines,
+)
+
+PROJECT_VERSION = 2
+# 声音事件在画面上停留的时长；长事件在开始和结束各提示一次。
+EVENT_DISPLAY_MS = 4000
+EVENT_LONG_MS = 8000
 
 THEMES: dict[str, dict[str, Any]] = {
     "cinema": {
@@ -19,7 +30,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "align": "center",
             "x": 0.5,
             "y": 0.87,
-            "max_width": 0.9,
+            "max_width": 0.8,
         },
         "kind_styles": {
             "speech": {},
@@ -42,7 +53,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "align": "center",
             "x": 0.5,
             "y": 0.88,
-            "max_width": 0.9,
+            "max_width": 0.8,
         },
         "kind_styles": {
             "sound": {"color": "#A9D6E5"},
@@ -64,7 +75,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "align": "center",
             "x": 0.5,
             "y": 0.87,
-            "max_width": 0.9,
+            "max_width": 0.8,
         },
         "kind_styles": {
             "sound": {"color": "#56B4E9"},
@@ -86,7 +97,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "align": "center",
             "x": 0.5,
             "y": 0.84,
-            "max_width": 0.94,
+            "max_width": 0.8,
         },
         "kind_styles": {
             "sound": {"color": "#B8EEFF", "font_size": 54},
@@ -108,7 +119,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "align": "center",
             "x": 0.5,
             "y": 0.85,
-            "max_width": 0.9,
+            "max_width": 0.8,
         },
         "kind_styles": {
             "sound": {"color": "#1D6FA5"},
@@ -140,6 +151,118 @@ def _event_text(event: dict[str, Any], lexicon: dict[str, str]) -> str:
     return f"（{name}）"
 
 
+def split_timed_text(
+    text: str, start_ms: int, end_ms: int, max_chars: int = DISPLAY_MAX_CHARS
+) -> list[tuple[str, int, int]]:
+    """把一段文本按每屏 8–12 字拆开，并按字数比例分配原来的时间范围。"""
+    pieces = split_cue_text(text, max_chars=max_chars)
+    if len(pieces) <= 1:
+        return [(pieces[0] if pieces else text, int(start_ms), int(end_ms))]
+    start_ms = max(0, int(start_ms))
+    end_ms = max(start_ms + 1, int(end_ms))
+    duration = end_ms - start_ms
+    total = sum(len(piece) for piece in pieces) or 1
+    cursor = start_ms
+    timed: list[tuple[str, int, int]] = []
+    for index, piece in enumerate(pieces):
+        if index == len(pieces) - 1:
+            piece_end = end_ms
+        else:
+            piece_end = cursor + max(1, int(duration * len(piece) / total))
+            piece_end = min(end_ms, max(cursor + 1, piece_end))
+        timed.append((piece, cursor, piece_end))
+        cursor = piece_end
+    return timed
+
+
+def speech_starts(cues: list[dict[str, Any]]) -> list[int]:
+    return sorted(
+        int(cue.get("start_ms", 0))
+        for cue in cues
+        if cue.get("type") == "speech" and cue.get("visible", True)
+    )
+
+
+def cue_display_windows(
+    cue: dict[str, Any], starts: list[int] | None = None
+) -> list[tuple[int, int]]:
+    """计算一条 cue 实际出现在画面上的时间窗口。
+
+    - 对白/唱歌：完整显示原时间范围。
+    - 短声音事件：最多停留 EVENT_DISPLAY_MS，并在下一条对白开始时消失。
+    - 长声音事件：开始时提示一次，结束前再提示一次，各停留 EVENT_DISPLAY_MS。
+    """
+    start = int(cue.get("start_ms", 0))
+    end = int(cue.get("end_ms", 0))
+    if end <= start:
+        return []
+    if cue.get("type") != "event":
+        return [(start, end)]
+
+    starts = starts or []
+
+    def first_window_end(window_start: int) -> int:
+        window_end = min(end, window_start + EVENT_DISPLAY_MS)
+        next_start = next(
+            (value for value in starts if value > window_start + 300), None
+        )
+        if next_start is not None and next_start < window_end:
+            window_end = next_start
+        return max(window_start + 1, window_end)
+
+    if end - start <= EVENT_LONG_MS:
+        return [(start, first_window_end(start))]
+
+    first = (start, first_window_end(start))
+    tail_start = max(first[1], end - EVENT_DISPLAY_MS)
+    second = (tail_start, end)
+    windows = [first]
+    if second[1] > second[0] and second[0] >= first[1]:
+        windows.append(second)
+    return windows
+
+
+def upgrade_subtitle_project(data: dict[str, Any]) -> dict[str, Any]:
+    """把 v1 字幕工程升级为按屏拆分的 v2；保留用户已有的样式。"""
+    try:
+        version = int(data.get("version") or 1)
+    except (TypeError, ValueError):
+        version = 1
+    if version >= PROJECT_VERSION:
+        return data
+
+    c = [dict(cue) for cue in (data.get("cues") or [])]
+    upgraded: list[dict[str, Any]] = []
+    for cue in c:
+        kind = str(cue.get("kind", "speech"))
+        if cue.get("type") == "event" or kind not in {"speech", "singing"}:
+            upgraded.append(cue)
+            continue
+        timed = split_timed_text(
+            str(cue.get("text") or ""),
+            int(cue.get("start_ms", 0)),
+            int(cue.get("end_ms", 0)),
+        )
+        if len(timed) <= 1:
+            upgraded.append(cue)
+            continue
+        base_id = str(cue.get("id") or f"cue-{cue.get('source_id', 'x')}")
+        for index, (piece, start, end) in enumerate(timed):
+            item = dict(cue)
+            item["id"] = f"{base_id}-{index + 1}"
+            item["text"] = piece
+            item["start_ms"] = start
+            item["end_ms"] = end
+            item["kind"] = "singing" if piece.startswith("♪") else "speech"
+            item["style"] = dict(cue.get("style") or {})
+            upgraded.append(item)
+
+    result = dict(data)
+    result["version"] = PROJECT_VERSION
+    result["cues"] = upgraded
+    return result
+
+
 def build_subtitle_project(
     project: dict[str, Any],
     segments: list[dict[str, Any]],
@@ -151,20 +274,29 @@ def build_subtitle_project(
     cues: list[dict[str, Any]] = []
     for segment in segments:
         text = normalize_singing_text(str(segment["text"]))
-        kind = "singing" if text.startswith("♪") else "speech"
-        cues.append(
-            {
-                "id": f"seg-{segment['id']}",
-                "source_id": segment["id"],
-                "type": "speech",
-                "kind": kind,
-                "text": text,
-                "start_ms": int(segment["start_ms"]),
-                "end_ms": int(segment["end_ms"]),
-                "visible": True,
-                "style": {},
-            }
+        timed = split_timed_text(
+            text, int(segment["start_ms"]), int(segment["end_ms"])
         )
+        for index, (piece, start_ms, end_ms) in enumerate(timed):
+            kind = "singing" if piece.startswith("♪") else "speech"
+            cue_id = (
+                f"seg-{segment['id']}"
+                if len(timed) == 1
+                else f"seg-{segment['id']}-{index + 1}"
+            )
+            cues.append(
+                {
+                    "id": cue_id,
+                    "source_id": segment["id"],
+                    "type": "speech",
+                    "kind": kind,
+                    "text": piece,
+                    "start_ms": int(start_ms),
+                    "end_ms": int(end_ms),
+                    "visible": True,
+                    "style": {},
+                }
+            )
     for event in events:
         if event.get("kind") not in {"sound", "music"}:
             continue
@@ -184,7 +316,7 @@ def build_subtitle_project(
         )
     cues.sort(key=lambda cue: (cue["start_ms"], cue["end_ms"]))
     return {
-        "version": 1,
+        "version": PROJECT_VERSION,
         "theme": DEFAULT_THEME,
         "canvas": {
             "width": int(project.get("width") or 1920),
@@ -249,55 +381,68 @@ def generate_ass(
     canvas_width = int(width or canvas.get("width") or 1920)
     canvas_height = int(height or canvas.get("height") or 1080)
 
+    cues = [
+        cue
+        for cue in (data.get("cues") or [])
+        if cue.get("visible", True)
+        and (include_kinds is None or str(cue.get("kind", "speech")) in include_kinds)
+    ]
+    starts = speech_starts(cues)
     style_lines: list[str] = []
     dialogue_lines: list[str] = []
     style_index = 0
-    for cue in data.get("cues") or []:
-        if not cue.get("visible", True):
-            continue
-        cue_kind = str(cue.get("kind", "speech"))
-        if include_kinds is not None and cue_kind not in include_kinds:
-            continue
-        start = int(cue.get("start_ms", 0))
-        end = int(cue.get("end_ms", 0))
-        if end <= start:
-            continue
+    for cue in cues:
         text = str(cue.get("text") or "").strip()
         if not text:
             continue
+        windows = cue_display_windows(cue, starts)
+        if not windows:
+            continue
+        is_event = cue.get("type") == "event"
+        display_text = text if is_event else wrap_two_lines(text)
+        for start, end in windows:
+            if end <= start:
+                continue
+            style = merge_cue_style(data, cue)
+            font_family = str(style.get("font_family", "Microsoft YaHei"))
+            font_family = (
+                font_family.replace(",", " ").replace("\n", " ").strip()
+                or "Microsoft YaHei"
+            )
+            size = float(style.get("font_size", 44)) * canvas_height / 1080 * font_scale
+            if is_event:
+                size *= 0.78
+            size = max(1, int(round(size)))
+            primary = _ass_color(str(style.get("color", "#FFFFFF")))
+            outline_color = _ass_color(str(style.get("outline_color", "#000000")))
+            background_opacity = float(style.get("background_opacity", 0))
+            back_color = _ass_color(
+                str(style.get("background_color", "#000000")), background_opacity
+            )
+            border_style = 3 if background_opacity > 0 else 1
+            outline_width = max(0.0, float(style.get("outline_width", 2)))
+            bold = -1 if int(style.get("bold", 1)) else 0
+            align_name = str(style.get("align", "center"))
+            alignment = 4 if align_name == "left" else 6 if align_name == "right" else 5
+            x_ratio = max(0.0, min(1.0, float(style.get("x", 0.5))))
+            y_ratio = max(0.0, min(1.0, float(style.get("y", 0.87))))
+            if is_event:
+                y_ratio = max(0.05, y_ratio - 0.085)
+            x = x_ratio * canvas_width
+            y = y_ratio * canvas_height
 
-        style = merge_cue_style(data, cue)
-        font_family = str(style.get("font_family", "Microsoft YaHei"))
-        font_family = font_family.replace(",", " ").replace("\n", " ").strip() or "Microsoft YaHei"
-        size = int(
-            round(float(style.get("font_size", 44)) * canvas_height / 1080 * font_scale)
-        )
-        primary = _ass_color(str(style.get("color", "#FFFFFF")))
-        outline_color = _ass_color(str(style.get("outline_color", "#000000")))
-        background_opacity = float(style.get("background_opacity", 0))
-        back_color = _ass_color(
-            str(style.get("background_color", "#000000")), background_opacity
-        )
-        border_style = 3 if background_opacity > 0 else 1
-        outline_width = max(0.0, float(style.get("outline_width", 2)))
-        bold = -1 if int(style.get("bold", 1)) else 0
-        align_name = str(style.get("align", "center"))
-        alignment = 4 if align_name == "left" else 6 if align_name == "right" else 5
-        x = max(0.0, min(1.0, float(style.get("x", 0.5)))) * canvas_width
-        y = max(0.0, min(1.0, float(style.get("y", 0.87)))) * canvas_height
-
-        style_name = f"Cue{style_index}"
-        style_lines.append(
-            f"Style: {style_name},{font_family},{size},{primary},{primary},"
-            f"{outline_color},{back_color},{bold},0,0,0,100,100,0,0,"
-            f"{border_style},{outline_width},0,{alignment},10,10,10,1"
-        )
-        escaped = _escape_ass_text(text).replace("\n", "\\N")
-        dialogue_lines.append(
-            f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{style_name},,0,0,0,,"
-            f"{{\\an{alignment}\\pos({x:.0f},{y:.0f})}}{escaped}"
-        )
-        style_index += 1
+            style_name = f"Cue{style_index}"
+            style_lines.append(
+                f"Style: {style_name},{font_family},{size},{primary},{primary},"
+                f"{outline_color},{back_color},{bold},0,0,0,100,100,0,0,"
+                f"{border_style},{outline_width},0,{alignment},10,10,10,1"
+            )
+            escaped = _escape_ass_text(display_text).replace("\n", "\\N")
+            dialogue_lines.append(
+                f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{style_name},,0,0,0,,"
+                f"{{\\an{alignment}\\pos({x:.0f},{y:.0f})}}{escaped}"
+            )
+            style_index += 1
 
     lines = [
         "[Script Info]",
@@ -377,21 +522,36 @@ def build_chapters(data: dict[str, Any], duration_ms: int) -> list[dict[str, Any
 def build_srt_from_cues(
     data: dict[str, Any], include_kinds: set[str] | None = None
 ) -> str:
-    blocks: list[str] = []
-    index = 0
-    for cue in data.get("cues") or []:
-        if not cue.get("visible", True):
-            continue
-        if include_kinds is not None and str(cue.get("kind")) not in include_kinds:
-            continue
-        start = int(cue.get("start_ms", 0))
-        end = int(cue.get("end_ms", 0))
+    cues = [
+        cue
+        for cue in (data.get("cues") or [])
+        if cue.get("visible", True)
+        and (include_kinds is None or str(cue.get("kind")) in include_kinds)
+    ]
+    starts = speech_starts(cues)
+    entries: list[dict[str, Any]] = []
+    for cue in cues:
         text = str(cue.get("text") or "").strip()
-        if end <= start or not text:
+        if not text:
             continue
-        index += 1
+        display = text if cue.get("type") == "event" else wrap_two_lines(text)
+        for start, end in cue_display_windows(cue, starts):
+            if end <= start:
+                continue
+            entries.append(
+                {
+                    "start_ms": start,
+                    "end_ms": end,
+                    "text": display,
+                    "type": cue.get("type", "speech"),
+                }
+            )
+    entries.sort(key=lambda entry: (entry["start_ms"], entry["end_ms"]))
+    blocks: list[str] = []
+    for index, entry in enumerate(entries, start=1):
         blocks.append(
-            f"{index}\n{_srt_time(start)} --> {_srt_time(end)}\n{text}\n"
+            f"{index}\n{_srt_time(entry['start_ms'])} --> "
+            f"{_srt_time(entry['end_ms'])}\n{entry['text']}\n"
         )
     return "\n".join(blocks)
 
