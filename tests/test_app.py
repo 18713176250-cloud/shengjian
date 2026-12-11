@@ -72,6 +72,28 @@ class ApiFlowTests(unittest.TestCase):
                 if path.is_file():
                     path.unlink()
 
+    def test_demo_auth_protects_app_and_allows_configured_credentials(self):
+        with patch("app.main.APP_DEMO_USERNAME", "judge"), patch(
+            "app.main.APP_DEMO_PASSWORD", "demo-pass"
+        ):
+            unauthorized = self.client.get("/")
+            self.assertEqual(unauthorized.status_code, 401)
+            self.assertIn("Basic", unauthorized.headers["www-authenticate"])
+
+            authorized = self.client.get("/", auth=("judge", "demo-pass"))
+            self.assertEqual(authorized.status_code, 200)
+
+            health = self.client.get("/api/health")
+            self.assertEqual(health.status_code, 200)
+
+    def test_production_rejects_missing_or_short_demo_password(self):
+        with patch("app.main.APP_ENV", "production"), patch(
+            "app.main.APP_DEMO_USERNAME", "judge"
+        ), patch("app.main.APP_DEMO_PASSWORD", "short"):
+            with self.assertRaisesRegex(RuntimeError, "至少需要 16 个字符"):
+                with TestClient(main.app):
+                    pass
+
     @patch("app.main.probe_media", new_callable=AsyncMock)
     def test_upload_extract_play_download_and_persist(self, probe_mock):
         probe_mock.return_value = MediaInfo(12.5, 1280, 720)

@@ -1,4 +1,6 @@
+import base64
 import logging
+import secrets
 import shutil
 import uuid
 from contextlib import asynccontextmanager
@@ -13,6 +15,9 @@ from pydantic import BaseModel
 from app import cloud, database
 from app.config import (
     APP_HOST,
+    APP_DEMO_PASSWORD,
+    APP_DEMO_USERNAME,
+    APP_ENV,
     APP_PORT,
     AUDIO_DIR,
     FFMPEG_PATH,
@@ -37,6 +42,13 @@ async def lifespan(_: FastAPI):
     global extraction_lock, transcription_lock
     import asyncio
 
+    if bool(APP_DEMO_USERNAME) != bool(APP_DEMO_PASSWORD):
+        raise RuntimeError("APP_DEMO_USERNAME 和 APP_DEMO_PASSWORD 必须同时设置。")
+    if APP_ENV == "production" and not APP_DEMO_USERNAME:
+        raise RuntimeError("生产环境必须设置 APP_DEMO_USERNAME 和 APP_DEMO_PASSWORD。")
+    if APP_ENV == "production" and len(APP_DEMO_PASSWORD) < 16:
+        raise RuntimeError("生产环境的 APP_DEMO_PASSWORD 至少需要 16 个字符。")
+
     extraction_lock = asyncio.Lock()
     transcription_lock = asyncio.Lock()
     database.init_db()
@@ -49,6 +61,37 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="声见", version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def require_demo_auth(request, call_next):
+    if not APP_DEMO_USERNAME and not APP_DEMO_PASSWORD:
+        return await call_next(request)
+    if request.url.path == "/api/health":
+        return await call_next(request)
+
+    scheme, separator, encoded_credentials = request.headers.get(
+        "authorization", ""
+    ).partition(" ")
+    if separator and scheme.lower() == "basic":
+        try:
+            decoded = base64.b64decode(encoded_credentials, validate=True).decode("utf-8")
+            username, password = decoded.split(":", 1)
+        except (ValueError, UnicodeDecodeError):
+            username = password = ""
+        username_matches = secrets.compare_digest(
+            username.encode("utf-8"), APP_DEMO_USERNAME.encode("utf-8")
+        )
+        password_matches = secrets.compare_digest(
+            password.encode("utf-8"), APP_DEMO_PASSWORD.encode("utf-8")
+        )
+        if username_matches and password_matches:
+            return await call_next(request)
+
+    return Response(
+        status_code=401,
+        headers={"WWW-Authenticate": 'Basic realm="Shengjian Demo", charset="UTF-8"'},
+    )
 
 
 def find_executable(configured_path: str) -> bool:
