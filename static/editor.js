@@ -128,6 +128,37 @@ function effectiveStyle(cue) {
   Object.assign(style, cue.style || {});
   return style;
 }
+const SPEAKER_COLORS = ["#4FC3F7", "#FF8A65", "#81C784", "#BA68C8", "#FFD54F", "#F06292", "#A1887F", "#90A4AE"];
+function speakerShouldShow() {
+  if (!data) return false;
+  const mode = data.speaker_display || "auto";
+  if (mode === "on") return true;
+  if (mode === "off") return false;
+  const ids = new Set();
+  for (const c of data.cues || []) {
+    if (c.type === "event" || c.visible === false || c.speaker == null) continue;
+    ids.add(c.speaker);
+  }
+  return ids.size >= 2;
+}
+function speakerInfo(cue) {
+  if (!data || !cue || cue.type === "event" || cue.speaker == null) return null;
+  if (!speakerShouldShow()) return null;
+  const s = (data.speakers || []).find(x => x.id === cue.speaker);
+  if (s) return { label: s.label || `说话人${cue.speaker + 1}`, color: s.color || "#FFFFFF" };
+  return { label: `说话人${cue.speaker + 1}`, color: "#FFFFFF" };
+}
+function speakerColorOf(cue) {
+  if (!cue || cue.speaker == null) return null;
+  const s = (data.speakers || []).find(x => x.id === cue.speaker);
+  return s ? (s.color || "#FFFFFF") : null;
+}
+function nextSpeakerId() {
+  const ids = (data.speakers || []).map(s => s.id);
+  let id = 0;
+  while (ids.includes(id)) id += 1;
+  return id;
+}
 function hexToRgba(hex, opacity) {
   const text = (hex || "#000000").replace("#", "");
   const full = text.length === 3 ? text.split("").map(char => char + char).join("") : text;
@@ -172,7 +203,9 @@ function renderCueList() {
   for (const cue of items) {
     const item = document.createElement("div");
     item.className = "cue-item" + (cue.id === selectedId ? " active" : "");
-    item.innerHTML = `<span class="badge ${cue.kind}">${kindLabels[cue.kind] || cue.kind}</span><span class="time">${formatTime(cue.start_ms)}</span>${cue.text}`;
+    const dot = speakerColorOf(cue);
+    const dotHtml = dot ? `<span class="speaker-dot" style="background:${dot}"></span>` : "";
+    item.innerHTML = `${dotHtml}<span class="badge ${cue.kind}">${kindLabels[cue.kind] || cue.kind}</span><span class="time">${formatTime(cue.start_ms)}</span>${cue.text}`;
     item.addEventListener("click", () => selectCue(cue.id));
     cueList.appendChild(item);
   }
@@ -215,6 +248,18 @@ function renderInspector() {
   document.querySelector("#frame-info").textContent = cue
     ? `起始帧 ${Math.round(cue.start_ms / 1000 * fps)} · 结束帧 ${Math.round(cue.end_ms / 1000 * fps)} · ${fps.toFixed(2)} fps`
     : "未选择字幕";
+  const speakerSelect = document.querySelector("#speaker-select");
+  speakerSelect.innerHTML = '<option value="">未分配</option>' +
+    (data.speakers || []).map(s => `<option value="${s.id}">${s.label || `说话人${s.id + 1}`}</option>`).join("");
+  speakerSelect.value = cue && cue.speaker != null ? String(cue.speaker) : "";
+  speakerSelect.disabled = !cue;
+  document.querySelector("#speaker-display").value = data.speaker_display || "auto";
+  const bulkSpeaker = document.querySelector("#bulk-speaker");
+  if (bulkSpeaker) {
+    bulkSpeaker.innerHTML = '<option value="keep">保持</option><option value="none">清除</option>' +
+      (data.speakers || []).map(s => `<option value="${s.id}">${s.label || `说话人${s.id + 1}`}</option>`).join("");
+  }
+  renderSpeakerList();
   syncRangeOutputs();
 }
 function styleValue(key, value) {
@@ -229,11 +274,69 @@ markDirty();
   renderPreview();
   renderTimeline();
 }
+function renderSpeakerList() {
+  const container = document.querySelector("#speaker-list");
+  if (!container) return;
+  container.replaceChildren();
+  for (const s of data.speakers || []) {
+    const row = document.createElement("div");
+    row.className = "speaker-row";
+    const color = document.createElement("input");
+    color.type = "color";
+    color.value = s.color || "#FFFFFF";
+    color.addEventListener("input", () => {
+      s.color = color.value;
+      markDirty();
+      renderCueList();
+      renderPreview();
+      renderTimeline();
+    });
+    const name = document.createElement("input");
+    name.className = "editor-input";
+    name.value = s.label || `说话人${s.id + 1}`;
+    name.placeholder = `说话人${s.id + 1}`;
+    name.addEventListener("input", () => {
+      s.label = name.value;
+      markDirty();
+      renderCueList();
+      renderPreview();
+    });
+    const del = document.createElement("button");
+    del.className = "secondary-button";
+    del.type = "button";
+    del.textContent = "删除";
+    del.addEventListener("click", () => {
+      data.speakers = (data.speakers || []).filter(x => x.id !== s.id);
+      for (const c of data.cues || []) {
+        if (c.speaker === s.id) c.speaker = null;
+      }
+      markDirty();
+      renderInspector();
+      renderCueList();
+      renderPreview();
+      renderTimeline();
+    });
+    row.append(color, name, del);
+    container.appendChild(row);
+  }
+}
 function createSubtitleBox(cue, selected) {
   const style = effectiveStyle(cue);
   const box = document.createElement("div");
   box.className = "subtitle-box" + (selected ? " selected" : "");
-  box.textContent = cue.type === "event" ? cue.text : wrapTwoLines(cue.text);
+  const bodyText = cue.type === "event" ? cue.text : wrapTwoLines(cue.text);
+  const info = speakerInfo(cue);
+  if (info && cue.type !== "event") {
+    box.textContent = "";
+    const prefix = document.createElement("span");
+    prefix.className = "speaker-prefix";
+    prefix.textContent = `${info.label}：`;
+    prefix.style.color = info.color;
+    box.appendChild(prefix);
+    box.appendChild(document.createTextNode(bodyText));
+  } else {
+    box.textContent = bodyText;
+  }
   box.style.left = `${Number(style.x || 0.5) * 100}%`;
   box.style.top = `${Number(style.y || 0.87) * 100}%`;
   const rawMaxWidth = Number(style.max_width || 0.8);
@@ -460,6 +563,8 @@ function renderTimeline() {
     if (activeKind !== "all" && cue.kind !== activeKind) continue;
     const block = document.createElement("div");
     block.className = `block ${cue.kind}` + (cue.id === selectedId ? " active" : "");
+    const sc = speakerColorOf(cue);
+    if (sc) block.style.borderLeft = `3px solid ${sc}`;
     block.style.left = `${cue.start_ms * pxPerMs}px`;
     block.style.width = `${Math.max(8, (cue.end_ms - cue.start_ms) * pxPerMs)}px`;
     block.style.top = `${(rows[cue.kind] ?? 0) * 46 + 8}px`;
@@ -1153,6 +1258,7 @@ function applyBulkAll() {
   }
   const styleUpdates = bulkStyleFromControls();
   const visibility = bulkEl("#bulk-visibility").value;
+  const speakerVal = bulkEl("#bulk-speaker").value;
   const prefix = bulkEl("#bulk-text-prefix").value || "";
   const suffix = bulkEl("#bulk-text-suffix").value || "";
   const offset = Number(bulkEl("#bulk-time-offset").value) || 0;
@@ -1161,6 +1267,8 @@ function applyBulkAll() {
     cue.style = Object.assign({}, cue.style || {}, styleUpdates);
     if (visibility === "show") cue.visible = true;
     if (visibility === "hide") cue.visible = false;
+    if (speakerVal === "none") cue.speaker = null;
+    else if (speakerVal !== "keep") cue.speaker = Number(speakerVal);
     if (prefix || suffix) cue.text = `${prefix}${cue.text || ""}${suffix}`;
     if (offset || scale !== 1) {
       const start = Math.max(0, Math.round((cue.start_ms || 0) * scale + offset));
@@ -1349,6 +1457,60 @@ document.querySelector("#open-bulk").addEventListener("click", () => {
   bulkSampleVisible = true;
   panel.scrollIntoView({ behavior: "smooth", block: "start" });
   renderPreview();
+});
+
+document.querySelector("#speaker-select").addEventListener("change", event => {
+  const cue = selectedCue();
+  if (!cue) return;
+  cue.speaker = event.target.value === "" ? null : Number(event.target.value);
+  markDirty();
+  renderCueList();
+  renderPreview();
+  renderTimeline();
+});
+document.querySelector("#speaker-display").addEventListener("change", event => {
+  data.speaker_display = event.target.value;
+  markDirty();
+  renderPreview();
+  renderCueList();
+  renderTimeline();
+});
+document.querySelector("#speaker-add").addEventListener("click", () => {
+  if (!data.speakers) data.speakers = [];
+  const id = nextSpeakerId();
+  data.speakers.push({
+    id,
+    label: `说话人${id + 1}`,
+    color: SPEAKER_COLORS[id % SPEAKER_COLORS.length],
+  });
+  markDirty();
+  renderInspector();
+  renderCueList();
+  renderPreview();
+  renderTimeline();
+});
+document.querySelector("#speaker-diarize").addEventListener("click", async (event) => {
+  if (!data) return;
+  const btn = event.currentTarget;
+  if (btn.disabled) return;
+  btn.disabled = true;
+  saveStatus.textContent = "识别说话人中…";
+  try {
+    const response = await fetch(`/api/projects/${projectId}/diarize-speakers`, { method: "POST" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || "识别失败");
+    data = result.data;
+    saveStatus.textContent = `说话人识别完成 ${new Date().toLocaleTimeString("zh-CN")}`;
+    renderCueList();
+    renderInspector();
+    renderPreview();
+    renderTimeline();
+  } catch (error) {
+    saveStatus.textContent = "识别失败";
+    showError(error.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 init();

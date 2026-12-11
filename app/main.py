@@ -12,6 +12,7 @@ import uvicorn
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from app import (
@@ -21,6 +22,7 @@ from app import (
     emotion,
     package_builder,
     singing,
+    speaker_diarize,
     subtitle_project,
     transcript,
 )
@@ -70,6 +72,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="声见", version="0.1.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
@@ -738,6 +741,49 @@ def save_subtitle_project(project_id: str, payload: SubtitleProjectPayload) -> d
     return {"data": data}
 
 
+@app.post("/api/projects/{project_id}/diarize-speakers")
+def diarize_speakers(project_id: str) -> dict:
+    """基于基频/频谱特征自动预标注说话人（男女声/高低音接近 100%，相似声线可能合并）。"""
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        raise HTTPException(status_code=409, detail="请先提取音频，再识别说话人。")
+    data = get_or_build_subtitle_project(project_id)
+    audio_path = AUDIO_DIR / audio_filename
+
+    segments = database.list_segments(project_id)
+    if segments:
+        seg_input = [
+            {"id": s["id"], "start_ms": int(s["start_ms"]), "end_ms": int(s["end_ms"])}
+            for s in segments
+        ]
+        speakers, _ = speaker_diarize.diarize(audio_path, seg_input)
+        seg_speaker = {s["id"]: s.get("speaker") for s in seg_input}
+        for cue in data.get("cues", []):
+            sid = cue.get("source_id")
+            if sid in seg_speaker:
+                cue["speaker"] = seg_speaker[sid]
+    else:
+        cues_input = [
+            {"id": cue.get("id"), "start_ms": int(cue["start_ms"]), "end_ms": int(cue["end_ms"])}
+            for cue in data.get("cues", [])
+            if cue.get("type") != "event"
+        ]
+        speakers, _ = speaker_diarize.diarize(audio_path, cues_input)
+        cue_speaker = {c["id"]: c.get("speaker") for c in cues_input}
+        for cue in data.get("cues", []):
+            if cue.get("id") in cue_speaker:
+                cue["speaker"] = cue_speaker[cue["id"]]
+
+    if speakers:
+        data["speakers"] = speakers
+        if data.get("speaker_display") in (None, "off"):
+            data["speaker_display"] = "auto"
+    database.save_subtitle_project(project_id, data)
+    invalidate_rendered_video(project_id)
+    return {"data": data}
+
+
 # ⚠️ 临时：验证声音事件映射效果用，项目完成前删除本端点。
 @app.post("/api/projects/{project_id}/refresh-events")
 def refresh_project_events(project_id: str) -> dict:
@@ -923,6 +969,8 @@ def watch_project(project_id: str) -> HTMLResponse:
         "default_style": data.get("default_style") or {},
         "kind_styles": data.get("kind_styles") or {},
         "themes": subtitle_project.THEMES,
+        "speakers": data.get("speakers") or [],
+        "speaker_display": data.get("speaker_display") or "auto",
         "emotion": {
             **(data.get("emotion") or {}),
             "points": emotion_data.get("points") or [],

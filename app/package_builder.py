@@ -33,6 +33,8 @@ def build_package(
         "default_style": data.get("default_style") or {},
         "kind_styles": data.get("kind_styles") or {},
         "themes": THEMES,
+        "speakers": data.get("speakers") or [],
+        "speaker_display": data.get("speaker_display") or "auto",
         "emotion": {
             **(data.get("emotion") or {}),
             "points": emotion.get("points") or [],

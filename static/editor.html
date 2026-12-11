@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>声见 · 字幕工作室</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261218">
-  <link rel="stylesheet" href="/static/editor.css?v=20261218">
-  <script src="/static/editor.js?v=20261218" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261219">
+  <link rel="stylesheet" href="/static/editor.css?v=20261219">
+  <script src="/static/editor.js?v=20261219" defer></script>
 </head>
 <body class="editor-body">
   <header class="editor-header">
@@ -112,6 +112,25 @@
       <section class="inspector-block">
         <h3>字幕文本</h3>
         <textarea class="editor-input cue-textarea" id="cue-text" rows="3" placeholder="选择字幕后在这里修改文本"></textarea>
+      </section>
+
+      <section class="inspector-block">
+        <h3>说话人</h3>
+        <div class="form-grid">
+          <label>此条说话人<select class="editor-input" id="speaker-select">
+            <option value="">未分配</option>
+          </select></label>
+          <label>显示说话人<select class="editor-input" id="speaker-display">
+            <option value="auto">自动（≥2人显示）</option>
+            <option value="on">始终显示</option>
+            <option value="off">始终不显示</option>
+          </select></label>
+        </div>
+        <div class="speaker-list" id="speaker-list"></div>
+        <div class="cue-actions">
+          <button class="secondary-button" id="speaker-diarize" type="button">自动识别说话人</button>
+          <button class="secondary-button" id="speaker-add" type="button">+ 添加</button>
+        </div>
       </section>
 
       <section class="inspector-block">
@@ -234,6 +253,7 @@
         <div class="bulk-row"><span>对齐/粗体</span><select class="editor-input" id="bulk-align"><option value="left">左</option><option value="center" selected>中</option><option value="right">右</option></select><label class="check-row"><input type="checkbox" id="bulk-bold"> 粗体</label></div>
         <div class="bulk-row"><span>位置 x/y</span><input class="editor-input" id="bulk-pos-x" type="number" min="0" max="1" step="0.01" value="0.5"><input class="editor-input" id="bulk-pos-y" type="number" min="0" max="1" step="0.01" value="0.87"></div>
         <div class="bulk-row"><span>显示</span><select class="editor-input" id="bulk-visibility"><option value="keep">保持</option><option value="show">显示</option><option value="hide">隐藏</option></select></div>
+        <div class="bulk-row"><span>说话人</span><select class="editor-input" id="bulk-speaker"><option value="keep">保持</option><option value="none">清除</option></select></div>
         <div class="bulk-row"><span>文本前后缀</span><input class="editor-input" id="bulk-text-prefix" placeholder="前缀"><input class="editor-input" id="bulk-text-suffix" placeholder="后缀"></div>
         <div class="bulk-row"><span>时间 偏移/缩放</span><input class="editor-input" id="bulk-time-offset" type="number" step="10" value="0"><input class="editor-input" id="bulk-time-scale" type="number" min="0.1" max="5" step="0.1" value="1"></div>
         <div class="bulk-row"><span>一键配色</span><button class="secondary-button" id="bulk-apply-kind-color" type="button">按类型上色</button><input class="editor-input color" id="bulk-label-color" type="color" value="#ff4136"><button class="secondary-button" id="bulk-apply-label-color" type="button">按标签上色</button></div>

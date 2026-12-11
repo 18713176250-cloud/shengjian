@@ -9,3 +9,5 @@ storage/
 .vscode/
 .DS_Store
 Thumbs.db
+
+tests/音频事件测试集/

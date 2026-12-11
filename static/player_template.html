@@ -193,6 +193,24 @@ function mergedStyle(cue) {
   Object.assign(style, cue.style || {});
   return style;
 }
+function speakerShouldShow() {
+  const mode = DATA.speaker_display || 'auto';
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  const ids = new Set();
+  for (const c of DATA.cues || []) {
+    if (c.type === 'event' || c.visible === false || c.speaker == null) continue;
+    ids.add(c.speaker);
+  }
+  return ids.size >= 2;
+}
+function speakerInfo(cue) {
+  if (!cue || cue.type === 'event' || cue.speaker == null) return null;
+  if (!speakerShouldShow()) return null;
+  const s = (DATA.speakers || []).find(x => x.id === cue.speaker);
+  if (s) return { label: s.label || ('说话人' + (cue.speaker + 1)), color: s.color || '#FFFFFF' };
+  return { label: '说话人' + (cue.speaker + 1), color: '#FFFFFF' };
+}
 function allowed(cue) {
   if (cue.visible === false) return false;
   if (cue.kind === 'music' && !document.getElementById('showMusic').checked) return false;
@@ -216,7 +234,20 @@ function renderSubtitle() {
 
   if (speech.length) {
     const style = mergedStyle(speech[0]);
-    subtitle.textContent = wrapTwoLines(speech.map(cue => cue.text).join(' '));
+    const speechText = wrapTwoLines(speech.map(cue => cue.text).join(' '));
+    const info = speakerInfo(speech[0]);
+    if (info) {
+      subtitle.textContent = '';
+      const prefix = document.createElement('span');
+      prefix.className = 'speaker-prefix';
+      prefix.textContent = info.label + '：';
+      prefix.style.color = info.color;
+      prefix.style.fontWeight = '700';
+      subtitle.appendChild(prefix);
+      subtitle.appendChild(document.createTextNode(speechText));
+    } else {
+      subtitle.textContent = speechText;
+    }
     subtitle.style.display = 'block';
     subtitle.style.left = (Number(style.x || 0.5) * 100) + '%';
     subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';

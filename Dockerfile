@@ -19,12 +19,18 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY static ./static
-COPY storage/models ./storage/models
+COPY scripts ./scripts
+
+# 构建时下载 YAMNet 模型（不依赖本地 storage/models，.gitignore 已忽略 storage/）
+RUN python scripts/download_yamnet.py
 
 # 运行时可写的存储目录（容器内为临时盘；持久化请接华为云 OBS 或挂载卷）
 RUN mkdir -p /app/storage/videos /app/storage/audio /app/storage/renders \
     /app/storage/emotion /app/storage/packages
 
 EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:7860/api/health')" || exit 1
 
 CMD ["python", "-m", "app.main"]

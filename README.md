@@ -101,6 +101,36 @@ shengjian/
 └─ README.md
 ```
 
+## 快速开始（一键）
+
+在干净机器上从零跑通：
+
+```bash
+python scripts/setup.py --run
+```
+
+脚本会自动：创建虚拟环境 → 安装依赖 → 下载 YAMNet 模型 → 创建 .env → 启动服务。
+
+浏览器访问 `http://127.0.0.1:8000`。
+
+## 公网部署
+
+### Docker（HF Spaces / 任意容器平台）
+
+```bash
+docker build -t shengjian .
+docker run -p 7860:7860 -e HUAWEICLOUD_ACCESS_KEY=... -e HUAWEICLOUD_SECRET_KEY=... \
+  -e HUAWEICLOUD_PROJECT_ID=... -e OBS_BUCKET=... shengjian
+```
+
+Dockerfile 已配置端口 7860（HF Spaces 自动识别）。推送至 HuggingFace 仓库即可获得公网链接。
+
+### 华为云 ECS（比赛加分）
+
+1. 创建 ECS（Ubuntu 22.04，4 核 8G+），安全组开放 7860
+2. 安装 Docker：`curl -fsSL https://get.docker.com | sh`
+3. 构建并运行容器，通过环境变量传入华为云凭据
+
 ## Windows + VS Code 环境准备
 
 ### 1. Python

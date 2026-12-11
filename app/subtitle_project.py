@@ -130,6 +130,55 @@ THEMES: dict[str, dict[str, Any]] = {
 }
 DEFAULT_THEME = "cinema"
 
+# 说话人默认配色（按添加顺序循环取用）
+SPEAKER_COLORS = [
+    "#4FC3F7",  # 浅蓝
+    "#FF8A65",  # 橙
+    "#81C784",  # 绿
+    "#BA68C8",  # 紫
+    "#FFD54F",  # 黄
+    "#F06292",  # 粉
+    "#A1887F",  # 棕
+    "#90A4AE",  # 灰蓝
+]
+
+
+def speaker_should_show(data: dict[str, Any]) -> bool:
+    """根据 speaker_display 模式判断是否在画面上显示说话人前缀。"""
+    mode = str(data.get("speaker_display") or "auto")
+    if mode == "on":
+        return True
+    if mode == "off":
+        return False
+    # auto：对白中出现的不同说话人 ≥2 才显示
+    ids: set = set()
+    for cue in data.get("cues") or []:
+        if cue.get("type") == "event":
+            continue
+        if cue.get("visible", True) is False:
+            continue
+        speaker = cue.get("speaker")
+        if speaker is not None:
+            ids.add(speaker)
+    return len(ids) >= 2
+
+
+def speaker_info(data: dict[str, Any], cue: dict[str, Any]) -> tuple[str, str] | None:
+    """返回 (label, color)，不显示时返回 None。"""
+    if cue.get("type") == "event":
+        return None
+    speaker = cue.get("speaker")
+    if speaker is None:
+        return None
+    if not speaker_should_show(data):
+        return None
+    for item in data.get("speakers") or []:
+        if item.get("id") == speaker:
+            label = str(item.get("label") or f"说话人{int(speaker) + 1}")
+            color = str(item.get("color") or "#FFFFFF")
+            return label, color
+    return f"说话人{int(speaker) + 1}", "#FFFFFF"
+
 
 def get_theme(name: str) -> dict[str, Any]:
     return THEMES.get(name) or THEMES[DEFAULT_THEME]
@@ -331,6 +380,8 @@ def build_subtitle_project(
             "height": 60,
             "position": "bottom",
         },
+        "speakers": [],
+        "speaker_display": "auto",
         "cues": cues,
     }
 
@@ -438,6 +489,12 @@ def generate_ass(
                 f"{border_style},{outline_width},0,{alignment},10,10,10,1"
             )
             escaped = _escape_ass_text(display_text).replace("\n", "\\N")
+            info = speaker_info(data, cue)
+            if info and not is_event:
+                label, color = info
+                prefix_escaped = _escape_ass_text(f"{label}：")
+                prefix_color = _ass_color(color)
+                escaped = f"{{\\1c{prefix_color}}}{prefix_escaped}{{\\1c{primary}}}{escaped}"
             dialogue_lines.append(
                 f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},{style_name},,0,0,0,,"
                 f"{{\\an{alignment}\\pos({x:.0f},{y:.0f})}}{escaped}"
@@ -535,6 +592,10 @@ def build_srt_from_cues(
         if not text:
             continue
         display = text if cue.get("type") == "event" else wrap_two_lines(text)
+        info = speaker_info(data, cue)
+        if info and cue.get("type") != "event":
+            label, _ = info
+            display = f"{label}：{display}"
         for start, end in cue_display_windows(cue, starts):
             if end <= start:
                 continue

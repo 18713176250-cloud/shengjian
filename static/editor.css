@@ -402,3 +402,44 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* 说话人 */
+.speaker-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+.speaker-prefix {
+  font-weight: 700;
+  margin-right: 2px;
+}
+.speaker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.speaker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.speaker-row input[type="color"] {
+  width: 36px;
+  height: 32px;
+  border: 1px solid var(--border, #2a3550);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.speaker-row .editor-input {
+  flex: 1;
+  min-width: 0;
+}
+.speaker-row .secondary-button {
+  flex-shrink: 0;
+}
