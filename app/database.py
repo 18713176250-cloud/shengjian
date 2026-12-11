@@ -1,18 +1,121 @@
+import queue
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from app.config import DATABASE_PATH
+from app.config import (
+    APP_DB_BACKEND,
+    DATABASE_PATH,
+    MYSQL_DATABASE,
+    MYSQL_HOST,
+    MYSQL_PASSWORD,
+    MYSQL_POOL_SIZE,
+    MYSQL_PORT,
+    MYSQL_USER,
+)
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+# ---------------------------------------------------------------------------
+# 连接层：支持 sqlite（本地开发/测试）与 mysql（函数 + RDS 部署）双后端。
+# 所有 SQL 使用 sqlite 风格的 ? 占位符；mysql 后端在执行前统一翻译为 %s。
+# ---------------------------------------------------------------------------
+
+class MySQLConnection:
+    """暴露与 sqlite3.Connection 相似的 execute 接口，行以 dict 返回。"""
+
+    def __init__(self, raw) -> None:
+        self._raw = raw
+
+    def execute(self, sql: str, params: tuple = ()):
+        from pymysql.cursors import DictCursor
+
+        cursor = self._raw.cursor(DictCursor)
+        cursor.execute(sql.replace("?", "%s"), params)
+        return cursor
+
+    def commit(self) -> None:
+        self._raw.commit()
+
+    def rollback(self) -> None:
+        self._raw.rollback()
+
+
+_mysql_pool: queue.LifoQueue | None = None
+_mysql_pool_lock = threading.Lock()
+
+
+def _create_mysql_connection():
+    import pymysql
+
+    return pymysql.connect(
+        host=MYSQL_HOST,
+        port=MYSQL_PORT,
+        user=MYSQL_USER,
+        password=MYSQL_PASSWORD,
+        database=MYSQL_DATABASE,
+        charset="utf8mb4",
+        autocommit=False,
+        connect_timeout=10,
+        read_timeout=60,
+        write_timeout=60,
+    )
+
+
+def _checkout_mysql():
+    global _mysql_pool
+    if _mysql_pool is None:
+        with _mysql_pool_lock:
+            if _mysql_pool is None:
+                _mysql_pool = queue.LifoQueue(maxsize=MYSQL_POOL_SIZE)
+    try:
+        raw = _mysql_pool.get_nowait()
+    except queue.Empty:
+        raw = _create_mysql_connection()
+    try:
+        raw.ping(reconnect=True)
+    except Exception:
+        try:
+            raw.close()
+        except Exception:
+            pass
+        raw = _create_mysql_connection()
+    return raw
+
+
+def _release_mysql(raw) -> None:
+    if _mysql_pool is not None and _mysql_pool.qsize() < MYSQL_POOL_SIZE:
+        try:
+            _mysql_pool.put_nowait(raw)
+            return
+        except queue.Full:
+            pass
+    try:
+        raw.close()
+    except Exception:
+        pass
+
+
 @contextmanager
-def connect() -> Iterator[sqlite3.Connection]:
+def connect() -> Iterator[Any]:
+    if APP_DB_BACKEND == "mysql":
+        raw = _checkout_mysql()
+        try:
+            yield MySQLConnection(raw)
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        finally:
+            _release_mysql(raw)
+        return
+
     connection = sqlite3.connect(DATABASE_PATH, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -26,7 +129,61 @@ def connect() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+MYSQL_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS projects (
+        id VARCHAR(36) PRIMARY KEY,
+        original_filename VARCHAR(255) NOT NULL,
+        video_filename VARCHAR(64) NOT NULL UNIQUE,
+        audio_filename VARCHAR(64) UNIQUE,
+        duration_seconds DOUBLE NOT NULL,
+        width INT NOT NULL,
+        height INT NOT NULL,
+        file_size BIGINT NOT NULL,
+        status VARCHAR(32) NOT NULL,
+        error_message TEXT,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS tasks (
+        id VARCHAR(36) PRIMARY KEY,
+        project_id VARCHAR(36) NOT NULL,
+        task_type VARCHAR(32) NOT NULL,
+        status VARCHAR(16) NOT NULL,
+        error_message TEXT,
+        created_at VARCHAR(40) NOT NULL,
+        started_at VARCHAR(40),
+        finished_at VARCHAR(40),
+        INDEX idx_tasks_project_created (project_id, created_at),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS segments (
+        id VARCHAR(36) PRIMARY KEY,
+        project_id VARCHAR(36) NOT NULL,
+        seq INT NOT NULL,
+        start_ms BIGINT NOT NULL,
+        end_ms BIGINT NOT NULL,
+        text TEXT NOT NULL,
+        created_at VARCHAR(40) NOT NULL,
+        updated_at VARCHAR(40) NOT NULL,
+        INDEX idx_segments_project_seq (project_id, seq),
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """,
+)
+
+
 def init_db() -> None:
+    if APP_DB_BACKEND == "mysql":
+        with connect() as connection:
+            for statement in MYSQL_SCHEMA:
+                connection.execute(statement)
+        return
+
     with connect() as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(

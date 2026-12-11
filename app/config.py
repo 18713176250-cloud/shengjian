@@ -29,6 +29,21 @@ APP_ENV = os.getenv("APP_ENV", "development").lower()
 APP_DEMO_USERNAME = os.getenv("APP_DEMO_USERNAME", "")
 APP_DEMO_PASSWORD = os.getenv("APP_DEMO_PASSWORD", "")
 
+# 数据库后端：sqlite（本地开发/测试）或 mysql（函数/RDS 部署）
+APP_DB_BACKEND = os.getenv("APP_DB_BACKEND", "sqlite").lower()
+MYSQL_HOST = os.getenv("MYSQL_HOST", "")
+MYSQL_PORT = int(os.getenv("MYSQL_PORT", "3306"))
+MYSQL_USER = os.getenv("MYSQL_USER", "")
+MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
+MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "")
+MYSQL_POOL_SIZE = int(os.getenv("MYSQL_POOL_SIZE", "5"))
+
+# 媒体存储模式：local（本机磁盘）或 obs（视频/WAV 存 OBS，供函数部署）
+APP_STORAGE_MODE = os.getenv("APP_STORAGE_MODE", "local").lower()
+OBS_VIDEO_PREFIX = os.getenv("OBS_VIDEO_PREFIX", "videos")
+OBS_AUDIO_PREFIX = os.getenv("OBS_AUDIO_PREFIX", "audio")
+OBS_PRESIGN_EXPIRE_SECONDS = int(os.getenv("OBS_PRESIGN_EXPIRE_SECONDS", "900"))
+
 HUAWEI_AK = os.getenv("HUAWEI_AK", "")
 HUAWEI_SK = os.getenv("HUAWEI_SK", "")
 HUAWEI_PROJECT_ID = os.getenv("HUAWEI_PROJECT_ID", "")

@@ -27,6 +27,18 @@ const statusLabels = {
   failed: "处理失败"
 };
 
+let uploadMode = "local";
+
+async function loadAppConfig() {
+  try {
+    const response = await fetch("/api/config", { cache: "no-store" });
+    const config = await response.json();
+    if (response.ok && config.upload_mode) uploadMode = config.upload_mode;
+  } catch {
+    // 读取失败时保持 local 模式，由上传失败提示兜底
+  }
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -124,7 +136,109 @@ function setUploadProgress(percent) {
   uploadPercent.textContent = `${percent}%`;
 }
 
-uploadForm.addEventListener("submit", event => {
+function resetUploadButton() {
+  uploadButton.disabled = false;
+  uploadButton.firstElementChild.textContent = "开始上传";
+}
+
+async function confirmDirectUpload(payload) {
+  const response = await fetch("/api/uploads/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.id) {
+    throw new Error(result.detail || "上传校验失败，请稍后重试。");
+  }
+  return result;
+}
+
+async function uploadViaObs(file) {
+  uploadProgressLabel.textContent = "正在获取上传地址…";
+  setUploadProgress(0);
+  const presignResponse = await fetch("/api/uploads/presign", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: file.name })
+  });
+  const presign = await presignResponse.json().catch(() => ({}));
+  if (!presignResponse.ok) {
+    throw new Error(presign.detail || "获取上传地址失败，请稍后重试。");
+  }
+
+  uploadProgressLabel.textContent = "正在上传视频…";
+  await new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("PUT", presign.upload_url);
+    request.setRequestHeader("Content-Type", presign.content_type || "video/mp4");
+    request.upload.addEventListener("progress", progressEvent => {
+      if (progressEvent.lengthComputable) {
+        setUploadProgress(Math.round(progressEvent.loaded / progressEvent.total * 95));
+      }
+    });
+    request.addEventListener("load", () => {
+      if (request.status >= 200 && request.status < 300) {
+        setUploadProgress(100);
+        resolve();
+        return;
+      }
+      reject(new Error("视频上传到对象存储失败，请检查网络后重试。"));
+    });
+    request.addEventListener("error", () => {
+      reject(new Error("无法连接对象存储，请检查网络后重试。"));
+    });
+    request.send(file);
+  });
+
+  uploadProgressLabel.textContent = "上传完成，正在校验真实格式、时长和音轨…";
+  const project = await confirmDirectUpload({
+    object_key: presign.object_key,
+    original_filename: file.name,
+    file_size: file.size
+  });
+  uploadProgressLabel.textContent = "校验通过，正在进入项目…";
+  return project;
+}
+
+function uploadViaLocal(file) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/projects");
+    request.upload.addEventListener("progress", progressEvent => {
+      if (progressEvent.lengthComputable) {
+        setUploadProgress(Math.round(progressEvent.loaded / progressEvent.total * 100));
+      }
+    });
+    request.upload.addEventListener("load", () => {
+      setUploadProgress(100);
+      uploadProgressLabel.textContent = "上传完成，正在校验真实格式、时长和音轨…";
+    });
+    request.addEventListener("load", () => {
+      let result = {};
+      try {
+        result = JSON.parse(request.responseText);
+      } catch {
+        reject(new Error("服务返回了无法识别的结果，请稍后重试。"));
+        return;
+      }
+      if (request.status >= 200 && request.status < 300 && result.id) {
+        uploadProgressLabel.textContent = "校验通过，正在进入项目…";
+        resolve(result);
+        return;
+      }
+      reject(new Error(result.detail || "上传失败，请稍后重试。"));
+    });
+    request.addEventListener("error", () => {
+      reject(new Error("无法连接服务，请确认服务已启动后重试。"));
+    });
+    const formData = new FormData();
+    formData.append("file", file);
+    request.send(formData);
+  });
+}
+
+uploadForm.addEventListener("submit", async event => {
   event.preventDefault();
   const file = fileInput.files[0];
   if (!file) {
@@ -137,41 +251,13 @@ uploadForm.addEventListener("submit", event => {
   uploadProgressLabel.textContent = "正在上传…";
   setUploadProgress(0);
 
-  const request = new XMLHttpRequest();
-  request.open("POST", "/api/projects");
-  request.upload.addEventListener("progress", progressEvent => {
-    if (progressEvent.lengthComputable) {
-      setUploadProgress(Math.round(progressEvent.loaded / progressEvent.total * 100));
-    }
-  });
-  request.upload.addEventListener("load", () => {
-    setUploadProgress(100);
-    uploadProgressLabel.textContent = "上传完成，正在校验真实格式、时长和音轨…";
-  });
-  request.addEventListener("load", () => {
-    let result = {};
-    try {
-      result = JSON.parse(request.responseText);
-    } catch {
-      showError(uploadError, "服务返回了无法识别的结果，请稍后重试。");
-    }
-    if (request.status >= 200 && request.status < 300 && result.id) {
-      uploadProgressLabel.textContent = "校验通过，正在进入项目…";
-      window.location.assign(`/projects/${result.id}`);
-      return;
-    }
-    showError(uploadError, result.detail || "上传失败，请稍后重试。");
-    uploadButton.disabled = false;
-    uploadButton.firstElementChild.textContent = "开始上传";
-  });
-  request.addEventListener("error", () => {
-    showError(uploadError, "无法连接本地服务，请确认服务已启动后重试。");
-    uploadButton.disabled = false;
-    uploadButton.firstElementChild.textContent = "开始上传";
-  });
-  const formData = new FormData();
-  formData.append("file", file);
-  request.send(formData);
+  try {
+    const project = uploadMode === "obs" ? await uploadViaObs(file) : await uploadViaLocal(file);
+    window.location.assign(`/projects/${project.id}`);
+  } catch (error) {
+    showError(uploadError, error.message);
+    resetUploadButton();
+  }
 });
 
 function renderProject(project) {
@@ -223,4 +309,5 @@ async function loadHistory() {
   }
 }
 
+loadAppConfig();
 loadHistory();

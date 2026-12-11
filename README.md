@@ -155,6 +155,26 @@ http://127.0.0.1:8000
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
+## 函数计算部署（FunctionGraph + RDS for MySQL + OBS）
+
+无状态函数化方案：数据库迁移到 RDS for MySQL，视频与 WAV 全部存 OBS，函数内用自定义镜像（内置 FFmpeg）临时落盘处理后即弃。适合贴合比赛方「函数 + RDS + OBS」推荐组合。
+
+代码已内置双模式开关，由环境变量控制，无需改代码切换：
+
+| 环境变量 | 取值 | 说明 |
+| --- | --- | --- |
+| `APP_DB_BACKEND` | `sqlite` / `mysql` | 数据库后端；函数部署必须 `mysql` |
+| `APP_STORAGE_MODE` | `local` / `obs` | 媒体存储；函数部署必须 `obs`（视频前端直传 OBS） |
+
+配置模板见 `.env.function.example`。部署要点：
+
+1. **RDS for MySQL**：创建实例与库 `shengjian`，函数需能访问其内网地址（同 VPC）
+2. **OBS**：创建桶；首次启动后建表语句自动执行（`APP_DB_BACKEND=mysql` 时自动建 MySQL 版表结构）
+3. **SWR**：把本仓库 Dockerfile 构建为镜像并推送到 SWR（`docker build -t shengjian . && docker push`）
+4. **FunctionGraph**：创建「自定义镜像」HTTP 函数，监听端口 `8000`，注入 `.env.function.example` 中的环境变量；内存建议 ≥2048MB，执行超时建议 600 秒（FFmpeg 转码耗时）
+5. **上传链路**：前端向函数请求预签名地址后直传 OBS（`POST /api/uploads/presign` → PUT OBS → `POST /api/uploads/confirm`），绕开网关 10MB 级请求体限制
+6. **注意**：函数实例每次调用回收临时盘，确认 `/tmp` 可用空间 ≥300MB；前端轮询已放宽至 4 秒以节约调用额度
+
 ## ECS 公网部署（单机比赛演示）
 
 仓库提供 Docker Compose 部署：FastAPI 和 FFmpeg 运行在 ECS 容器中，Caddy 提供反向代理与 HTTPS，SQLite 和上传的媒体文件保存在 ECS 持久化磁盘目录。此方案保留当前应用架构，不需要先创建 RDS 或 Redis；它是单机演示部署，不提供多实例高可用或用户间数据隔离。

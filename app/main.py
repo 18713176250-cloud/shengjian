@@ -1,14 +1,17 @@
+import asyncio
 import base64
 import logging
+import re
 import secrets
 import shutil
+import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -19,10 +22,15 @@ from app.config import (
     APP_DEMO_USERNAME,
     APP_ENV,
     APP_PORT,
+    APP_STORAGE_MODE,
     AUDIO_DIR,
     FFMPEG_PATH,
     FFPROBE_PATH,
+    MAX_DURATION_SECONDS,
     MAX_FILE_BYTES,
+    OBS_AUDIO_PREFIX,
+    OBS_PRESIGN_EXPIRE_SECONDS,
+    OBS_VIDEO_PREFIX,
     STATIC_DIR,
     VIDEO_DIR,
 )
@@ -36,11 +44,14 @@ logger = logging.getLogger(__name__)
 extraction_lock = None
 transcription_lock = None
 
+VIDEO_KEY_PATTERN = re.compile(
+    rf"^{re.escape(OBS_VIDEO_PREFIX)}/[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}\.mp4$"
+)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global extraction_lock, transcription_lock
-    import asyncio
 
     if bool(APP_DEMO_USERNAME) != bool(APP_DEMO_PASSWORD):
         raise RuntimeError("APP_DEMO_USERNAME 和 APP_DEMO_PASSWORD 必须同时设置。")
@@ -48,6 +59,12 @@ async def lifespan(_: FastAPI):
         raise RuntimeError("生产环境必须设置 APP_DEMO_USERNAME 和 APP_DEMO_PASSWORD。")
     if APP_ENV == "production" and len(APP_DEMO_PASSWORD) < 16:
         raise RuntimeError("生产环境的 APP_DEMO_PASSWORD 至少需要 16 个字符。")
+    if APP_STORAGE_MODE not in {"local", "obs"}:
+        raise RuntimeError("APP_STORAGE_MODE 只支持 local 或 obs。")
+    if APP_STORAGE_MODE == "obs" and not cloud.is_cloud_configured():
+        raise RuntimeError(
+            "APP_STORAGE_MODE=obs 时必须配置 HUAWEI_AK、HUAWEI_SK、HUAWEI_PROJECT_ID 和 OBS_BUCKET。"
+        )
 
     extraction_lock = asyncio.Lock()
     transcription_lock = asyncio.Lock()
@@ -55,7 +72,11 @@ async def lifespan(_: FastAPI):
     interrupted = database.recover_interrupted_tasks()
     if interrupted:
         logger.warning("已将 %s 个中断任务标记为失败", interrupted)
-    logger.info("声见服务已启动，数据库初始化完成")
+    logger.info(
+        "声见服务已启动（数据库后端：%s，存储模式：%s）",
+        database.APP_DB_BACKEND,
+        APP_STORAGE_MODE,
+    )
     yield
 
 
@@ -94,6 +115,10 @@ async def require_demo_auth(request, call_next):
     )
 
 
+def is_obs_storage() -> bool:
+    return APP_STORAGE_MODE == "obs"
+
+
 def find_executable(configured_path: str) -> bool:
     return Path(configured_path).is_file() or shutil.which(configured_path) is not None
 
@@ -108,7 +133,10 @@ def get_project_or_404(project_id: str) -> dict:
 def serialize_project(project: dict) -> dict:
     result = dict(project)
     audio_filename = result.get("audio_filename")
-    has_audio = bool(audio_filename) and (AUDIO_DIR / audio_filename).is_file()
+    if is_obs_storage():
+        has_audio = bool(audio_filename)
+    else:
+        has_audio = bool(audio_filename) and (AUDIO_DIR / audio_filename).is_file()
     result["has_audio"] = has_audio
     result["video_url"] = f"/api/projects/{result['id']}/video"
     result["audio_url"] = (
@@ -144,6 +172,15 @@ async def save_upload_limited(upload: UploadFile, destination: Path) -> int:
     return size
 
 
+def clean_object_key(object_key: str) -> str:
+    if not VIDEO_KEY_PATTERN.match(object_key):
+        raise HTTPException(
+            status_code=400,
+            detail="无效的文件标识，请重新上传。",
+        )
+    return object_key.split("/", 1)[1]
+
+
 async def run_audio_extraction(task_id: str, project_id: str) -> None:
     project = database.get_project(project_id)
     if project is None:
@@ -153,12 +190,29 @@ async def run_audio_extraction(task_id: str, project_id: str) -> None:
     database.set_task_running(task_id)
     logger.info("音频任务开始运行：%s", task_id)
     try:
-        await extract_audio(
-            VIDEO_DIR / project["video_filename"], AUDIO_DIR / audio_filename
-        )
+        if is_obs_storage():
+            with tempfile.TemporaryDirectory() as tmp:
+                video_local = Path(tmp) / "input.mp4"
+                audio_local = Path(tmp) / audio_filename
+                await asyncio.to_thread(
+                    cloud.download_object,
+                    f"{OBS_VIDEO_PREFIX}/{project['video_filename']}",
+                    video_local,
+                )
+                await extract_audio(video_local, audio_local)
+                await asyncio.to_thread(
+                    cloud.upload_file, audio_local, f"{OBS_AUDIO_PREFIX}/{audio_filename}", "audio/wav"
+                )
+        else:
+            await extract_audio(
+                VIDEO_DIR / project["video_filename"], AUDIO_DIR / audio_filename
+            )
         database.complete_audio_task(task_id, project_id, audio_filename)
         logger.info("音频任务成功：%s", task_id)
     except MediaError as error:
+        logger.error("音频任务失败：%s，%s", task_id, error.message)
+        database.fail_task(task_id, project_id, error.message)
+    except cloud.CloudError as error:
         logger.error("音频任务失败：%s，%s", task_id, error.message)
         database.fail_task(task_id, project_id, error.message)
     except Exception:
@@ -181,11 +235,22 @@ def run_transcription(task_id: str, project_id: str) -> None:
     if not audio_filename:
         database.fail_transcription(task_id, project_id, "音频尚未提取，请先提取音频。")
         return
-    audio_path = AUDIO_DIR / audio_filename
     database.set_task_running(task_id)
     logger.info("转写任务开始运行：%s", task_id)
     try:
-        segments = cloud.transcribe_wav(audio_path, project_id)
+        if is_obs_storage():
+            with tempfile.TemporaryDirectory() as tmp:
+                wav_local = Path(tmp) / audio_filename
+                asyncio.run(
+                    asyncio.to_thread(
+                        cloud.download_object,
+                        f"{OBS_AUDIO_PREFIX}/{audio_filename}",
+                        wav_local,
+                    )
+                )
+                segments = cloud.transcribe_wav(wav_local, project_id)
+        else:
+            segments = cloud.transcribe_wav(AUDIO_DIR / audio_filename, project_id)
         database.replace_segments(project_id, segments)
         database.complete_transcription(task_id, project_id)
         logger.info("转写任务成功：%s，共 %s 段", task_id, len(segments))
@@ -204,6 +269,92 @@ def health() -> dict:
         "ffmpeg_available": find_executable(FFMPEG_PATH),
         "ffprobe_available": find_executable(FFPROBE_PATH),
     }
+
+
+@app.get("/api/config")
+def app_config() -> dict:
+    return {
+        "upload_mode": "obs" if is_obs_storage() else "local",
+        "max_file_bytes": MAX_FILE_BYTES,
+        "max_duration_seconds": MAX_DURATION_SECONDS,
+    }
+
+
+class PresignUploadRequest(BaseModel):
+    filename: str
+
+
+@app.post("/api/uploads/presign", status_code=201)
+def presign_upload(payload: PresignUploadRequest) -> dict:
+    if not is_obs_storage():
+        raise HTTPException(status_code=400, detail="当前部署未启用 OBS 直传上传。")
+    original_filename = (
+        (payload.filename or "未命名.mp4").replace("\\", "/").split("/")[-1]
+    )
+    original_filename = original_filename[:255] or "未命名.mp4"
+    if Path(original_filename).suffix.lower() != ".mp4":
+        raise HTTPException(status_code=400, detail="第一版仅支持 MP4 视频（.mp4）。")
+    object_key = f"{OBS_VIDEO_PREFIX}/{uuid.uuid4()}.mp4"
+    upload_url = cloud.presign_put_url(object_key, "video/mp4")
+    logger.info("已签发直传地址：%s", object_key)
+    return {
+        "upload_url": upload_url,
+        "object_key": object_key,
+        "content_type": "video/mp4",
+        "expires_in": OBS_PRESIGN_EXPIRE_SECONDS,
+    }
+
+
+class ConfirmUploadRequest(BaseModel):
+    object_key: str
+    original_filename: str
+    file_size: int = 0
+
+
+@app.post("/api/uploads/confirm", status_code=201)
+async def confirm_upload(payload: ConfirmUploadRequest) -> dict:
+    if not is_obs_storage():
+        raise HTTPException(status_code=400, detail="当前部署未启用 OBS 直传上传。")
+    video_filename = clean_object_key(payload.object_key)
+    original_filename = (
+        (payload.original_filename or "未命名.mp4").replace("\\", "/").split("/")[-1]
+    )
+    original_filename = original_filename[:255] or "未命名.mp4"
+    if Path(original_filename).suffix.lower() != ".mp4":
+        raise HTTPException(status_code=400, detail="第一版仅支持 MP4 视频（.mp4）。")
+
+    logger.info("确认直传完成：%s", payload.object_key)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / video_filename
+            await asyncio.to_thread(
+                cloud.download_object, payload.object_key, local_path
+            )
+            file_size = local_path.stat().st_size
+            if file_size == 0:
+                raise MediaError("上传的文件为空，请选择有效的 MP4 视频。")
+            if file_size > MAX_FILE_BYTES:
+                raise MediaError("视频大小超过 100 MB 限制，请压缩后重新上传。", 413)
+            media_info = await probe_media(local_path)
+        project = database.create_project(
+            original_filename=original_filename,
+            video_filename=video_filename,
+            duration_seconds=media_info.duration_seconds,
+            width=media_info.width,
+            height=media_info.height,
+            file_size=file_size,
+        )
+        logger.info("项目创建成功：%s", project["id"])
+        return serialize_project(project)
+    except MediaError as error:
+        logger.warning("上传校验未通过：%s", error.message)
+        raise HTTPException(status_code=error.status_code, detail=error.message) from None
+    except cloud.CloudError as error:
+        logger.warning("确认直传失败：%s", error.message)
+        raise HTTPException(status_code=error.status_code, detail=error.message) from None
+    except Exception:
+        logger.exception("创建项目失败")
+        raise HTTPException(status_code=500, detail="项目创建失败，请稍后重试。") from None
 
 
 @app.get("/api/projects")
@@ -256,7 +407,14 @@ def project_detail(project_id: str) -> dict:
 @app.post("/api/projects/{project_id}/extract-audio", status_code=202)
 async def request_audio_extraction(project_id: str, background_tasks: BackgroundTasks) -> dict:
     project = get_project_or_404(project_id)
-    if project.get("audio_filename") and (AUDIO_DIR / project["audio_filename"]).is_file():
+    if is_obs_storage():
+        audio_exists = bool(project.get("audio_filename"))
+    else:
+        audio_exists = bool(
+            project.get("audio_filename")
+            and (AUDIO_DIR / project["audio_filename"]).is_file()
+        )
+    if audio_exists:
         raise HTTPException(status_code=409, detail="音频已提取，可直接播放或下载。")
     async with extraction_lock:
         latest_task = database.get_latest_task(project_id, "extract_audio")
@@ -270,8 +428,13 @@ async def request_audio_extraction(project_id: str, background_tasks: Background
 
 
 @app.get("/api/projects/{project_id}/video")
-def project_video(project_id: str) -> FileResponse:
+def project_video(project_id: str) -> Response:
     project = get_project_or_404(project_id)
+    if is_obs_storage():
+        return RedirectResponse(
+            cloud.presign_get_url(f"{OBS_VIDEO_PREFIX}/{project['video_filename']}"),
+            status_code=302,
+        )
     video_path = VIDEO_DIR / project["video_filename"]
     if not video_path.is_file():
         raise HTTPException(status_code=404, detail="视频文件不存在，请重新上传。")
@@ -279,10 +442,15 @@ def project_video(project_id: str) -> FileResponse:
 
 
 @app.get("/api/projects/{project_id}/audio")
-def project_audio(project_id: str) -> FileResponse:
+def project_audio(project_id: str) -> Response:
     project = get_project_or_404(project_id)
     if not project.get("audio_filename"):
         raise HTTPException(status_code=404, detail="音频尚未提取，请先点击“提取音频”。")
+    if is_obs_storage():
+        return RedirectResponse(
+            cloud.presign_get_url(f"{OBS_AUDIO_PREFIX}/{project['audio_filename']}"),
+            status_code=302,
+        )
     audio_path = AUDIO_DIR / project["audio_filename"]
     if not audio_path.is_file():
         raise HTTPException(status_code=404, detail="音频文件不存在，请重新提取。")
@@ -290,17 +458,36 @@ def project_audio(project_id: str) -> FileResponse:
 
 
 @app.get("/api/projects/{project_id}/audio/download")
-def download_project_audio(project_id: str) -> FileResponse:
+async def download_project_audio(
+    project_id: str, background_tasks: BackgroundTasks
+) -> Response:
     project = get_project_or_404(project_id)
     if not project.get("audio_filename"):
         raise HTTPException(status_code=404, detail="音频尚未提取，请先点击“提取音频”。")
+    download_name = f"shengjian-{project_id[:8]}.wav"
+    if is_obs_storage():
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = Path(tmp) / project["audio_filename"]
+            await asyncio.to_thread(
+                cloud.download_object,
+                f"{OBS_AUDIO_PREFIX}/{project['audio_filename']}",
+                local_path,
+            )
+            final_path = Path(tmp) / download_name
+            local_path.replace(final_path)
+            return FileResponse(
+                final_path,
+                media_type="audio/wav",
+                filename=download_name,
+                background=background_tasks,
+            )
     audio_path = AUDIO_DIR / project["audio_filename"]
     if not audio_path.is_file():
         raise HTTPException(status_code=404, detail="音频文件不存在，请重新提取。")
     return FileResponse(
         audio_path,
         media_type="audio/wav",
-        filename=f"shengjian-{project_id[:8]}.wav",
+        filename=download_name,
     )
 
 
@@ -308,7 +495,11 @@ def download_project_audio(project_id: str) -> FileResponse:
 async def request_transcription(project_id: str, background_tasks: BackgroundTasks) -> dict:
     project = get_project_or_404(project_id)
     audio_filename = project.get("audio_filename")
-    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+    if is_obs_storage():
+        audio_exists = bool(audio_filename)
+    else:
+        audio_exists = bool(audio_filename and (AUDIO_DIR / audio_filename).is_file())
+    if not audio_exists:
         raise HTTPException(status_code=409, detail="请先提取音频，再进行语音转写。")
     if not cloud.is_cloud_configured():
         raise HTTPException(

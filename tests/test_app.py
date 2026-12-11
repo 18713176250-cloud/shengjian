@@ -208,6 +208,27 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn("未找到该项目", response.json()["detail"])
 
+    def test_app_config_reports_local_upload_mode(self):
+        response = self.client.get("/api/config")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["upload_mode"], "local")
+        self.assertEqual(response.json()["max_duration_seconds"], 180)
+
+    def test_presign_rejected_when_obs_mode_disabled(self):
+        response = self.client.post(
+            "/api/uploads/presign", json={"filename": "demo.mp4"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("未启用", response.json()["detail"])
+
+    def test_confirm_rejected_when_obs_mode_disabled(self):
+        response = self.client.post(
+            "/api/uploads/confirm",
+            json={"object_key": "videos/1b0f6f1e-8fb1-4d2e-9db4-6b0d3e2f9d11.mp4", "original_filename": "demo.mp4"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("未启用", response.json()["detail"])
+
     def create_audio_ready_project(self):
         project = database.create_project(
             "带音频.mp4", f"{uuid.uuid4()}.mp4", 10, 640, 360, 100

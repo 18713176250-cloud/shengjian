@@ -92,7 +92,7 @@ function schedulePoll(project) {
   const audioActive = project.latest_audio_task && ["queued", "running"].includes(project.latest_audio_task.status);
   const transcribeActive = project.latest_transcription_task && ["queued", "running"].includes(project.latest_transcription_task.status);
   if (project.status === "extracting" || project.status === "transcribing" || audioActive || transcribeActive) {
-    pollTimer = window.setTimeout(loadProject, 1500);
+    pollTimer = window.setTimeout(loadProject, 4000);
   }
 }
 
