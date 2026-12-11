@@ -1,5 +1,6 @@
 .env
 .env.ecs
+.env.function
 .venv/
 __pycache__/
 *.py[cod]
