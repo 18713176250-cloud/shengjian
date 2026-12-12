@@ -1,0 +1,14 @@
+.env
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+storage/videos/
+storage/audio/
+storage/renders/
+storage/packages/
+storage/emotion/
+storage/*.db
+*.zip

@@ -19,9 +19,12 @@ from app.config import (
     HUAWEI_SK,
     OBS_BUCKET,
     OBS_ENDPOINT,
+    OBS_OBJECT_PREFIX,
+    SIS_MAX_QUERY_FAILURES,
     SIS_MODEL,
     SIS_POLL_INTERVAL_SECONDS,
     SIS_TIMEOUT_SECONDS,
+    SIS_VOCABULARY_ID,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,6 +49,21 @@ def _ensure_configured() -> None:
         )
 
 
+def _client_error(error: exceptions.ClientRequestException) -> CloudError:
+    if error.status_code == 401:
+        return CloudError(
+            "华为云 SIS 服务未开通或未授权，请在控制台开通“语音交互服务 SIS”后重试。",
+            503,
+        )
+    if error.status_code == 403:
+        return CloudError(
+            "华为云 SIS 权限不足，请为 AK/SK 授予录音文件识别权限。", 502
+        )
+    return CloudError(
+        f"调用 SIS 失败（{error.status_code}）：{error.error_msg}", 502
+    )
+
+
 def _upload_and_sign(local_path: Path, object_key: str) -> str:
     client = ObsClient(
         access_key_id=HUAWEI_AK,
@@ -58,6 +76,11 @@ def _upload_and_sign(local_path: Path, object_key: str) -> str:
             objectKey=object_key,
             file_path=str(local_path),
         )
+        if response.status == 403:
+            raise CloudError(
+                "OBS 拒绝访问：请确认桶属于当前账号、区域一致，且 AK/SK 具有对象上传与签名权限。",
+                502,
+            )
         if response.status >= 300:
             raise CloudError(f"音频上传 OBS 失败：{response.errorMessage}", 502)
         signed = client.createSignedUrl(
@@ -82,15 +105,18 @@ def _build_sis_client() -> SisClient:
 
 
 def _submit_job(client: SisClient, data_url: str) -> str:
+    config_kwargs = {
+        "audio_format": "auto",
+        "_property": SIS_MODEL,
+        "add_punc": "yes",
+        "digit_norm": "yes",
+        "need_word_info": "no",
+    }
+    if SIS_VOCABULARY_ID:
+        config_kwargs["vocabulary_id"] = SIS_VOCABULARY_ID
     body = PostTranscriberJobs(
         data_url=data_url,
-        config=TranscriberConfig(
-            audio_format="auto",
-            _property=SIS_MODEL,
-            add_punc="yes",
-            digit_norm="yes",
-            need_word_info="no",
-        ),
+        config=TranscriberConfig(**config_kwargs),
     )
     response = client.push_transcriber_jobs(PushTranscriberJobsRequest(body=body))
     return response.job_id
@@ -112,8 +138,32 @@ def _normalize_segments(raw_segments) -> list[dict]:
 
 def _wait_job(client: SisClient, job_id: str) -> list[dict]:
     deadline = time.monotonic() + SIS_TIMEOUT_SECONDS
+    failures = 0
     while time.monotonic() < deadline:
-        result = client.collect_transcriber_job(CollectTranscriberJobRequest(job_id=job_id))
+        try:
+            result = client.collect_transcriber_job(
+                CollectTranscriberJobRequest(job_id=job_id)
+            )
+            failures = 0
+        except exceptions.ClientRequestException as error:
+            if error.status_code in (401, 403):
+                raise _client_error(error) from None
+            failures += 1
+            logger.warning(
+                "轮询 SIS 任务失败（%s/%s）：%s %s",
+                failures,
+                SIS_MAX_QUERY_FAILURES,
+                error.status_code,
+                error.error_code,
+            )
+            if failures >= SIS_MAX_QUERY_FAILURES:
+                raise CloudError(
+                    f"查询 SIS 任务连续失败（{error.status_code}）：{error.error_msg}",
+                    502,
+                ) from None
+            time.sleep(SIS_POLL_INTERVAL_SECONDS)
+            continue
+
         if result.status == "FINISHED":
             return _normalize_segments(result.segments or [])
         if result.status == "ERROR":
@@ -122,12 +172,30 @@ def _wait_job(client: SisClient, job_id: str) -> list[dict]:
     raise CloudError("SIS 识别超时，请稍后重试。", 504)
 
 
+def _delete_object(object_key: str) -> None:
+    client = ObsClient(
+        access_key_id=HUAWEI_AK,
+        secret_access_key=HUAWEI_SK,
+        server=f"https://{OBS_ENDPOINT}",
+    )
+    try:
+        response = client.deleteObject(bucketName=OBS_BUCKET, objectKey=object_key)
+        if response.status >= 300:
+            logger.warning(
+                "删除 OBS 临时对象失败：%s %s", response.status, response.errorCode
+            )
+    except Exception:
+        logger.warning("删除 OBS 临时对象异常：%s", object_key, exc_info=True)
+    finally:
+        client.close()
+
+
 def transcribe_wav(local_path: Path, project_id: str) -> list[dict]:
     _ensure_configured()
     if not local_path.is_file():
         raise CloudError("音频文件不存在，请先提取音频。", 404)
 
-    object_key = f"shengjian/{project_id}/{local_path.name}"
+    object_key = f"{OBS_OBJECT_PREFIX}/{project_id}/{local_path.name}"
     logger.info("开始上传音频到 OBS：%s", object_key)
     data_url = _upload_and_sign(local_path, object_key)
 
@@ -140,7 +208,9 @@ def transcribe_wav(local_path: Path, project_id: str) -> list[dict]:
         return segments
     except exceptions.ClientRequestException as error:
         logger.error("SIS 客户端错误：%s %s", error.status_code, error.error_code)
-        raise CloudError(f"调用 SIS 失败（{error.status_code}）：{error.error_msg}", 502) from None
+        raise _client_error(error) from None
     except exceptions.ServerResponseException as error:
         logger.error("SIS 服务端错误：%s", error.status_code)
         raise CloudError(f"SIS 服务异常（{error.status_code}）：{error.error_msg}", 502) from None
+    finally:
+        _delete_object(object_key)

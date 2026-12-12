@@ -26,6 +26,7 @@ class MediaInfo:
     duration_seconds: float
     width: int
     height: int
+    fps: float = 30.0
 
 
 def parse_probe_data(payload: dict[str, Any]) -> MediaInfo:
@@ -67,7 +68,22 @@ def parse_probe_data(payload: dict[str, Any]) -> MediaInfo:
     if width <= 0 or height <= 0:
         raise MediaError("无法读取视频分辨率，请确认文件未损坏。")
 
-    return MediaInfo(duration_seconds=duration_seconds, width=width, height=height)
+    fps = 30.0
+    for key in ("r_frame_rate", "avg_frame_rate"):
+        raw = str(video.get(key) or "")
+        if "/" in raw:
+            numerator, denominator = raw.split("/", 1)
+            try:
+                value = float(numerator) / float(denominator)
+                if 1 <= value <= 240:
+                    fps = value
+                    break
+            except (TypeError, ValueError, ZeroDivisionError):
+                continue
+
+    return MediaInfo(
+        duration_seconds=duration_seconds, width=width, height=height, fps=fps
+    )
 
 
 async def run_process(command: list[str], timeout: int) -> tuple[int, str, str]:
@@ -95,7 +111,7 @@ async def probe_media(video_path: Path) -> MediaInfo:
         "-v",
         "error",
         "-show_entries",
-        "format=format_name,duration:stream=codec_type,width,height,duration",
+        "format=format_name,duration:stream=codec_type,width,height,duration,r_frame_rate,avg_frame_rate",
         "-of",
         "json",
         str(video_path),

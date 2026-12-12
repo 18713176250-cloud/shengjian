@@ -8,45 +8,25 @@ const projectName = document.querySelector("#project-name");
 const projectStatus = document.querySelector("#project-status");
 const videoPlayer = document.querySelector("#video-player");
 const videoError = document.querySelector("#video-error");
-const extractButton = document.querySelector("#extract-button");
-const taskError = document.querySelector("#task-error");
-const taskStatus = document.querySelector("#task-status");
-const audioCard = document.querySelector("#audio-card");
-const audioPlayer = document.querySelector("#audio-player");
-const audioDownload = document.querySelector("#audio-download");
-const transcribeButton = document.querySelector("#transcribe-button");
-const transcribeError = document.querySelector("#transcribe-error");
-const transcribeStatus = document.querySelector("#transcribe-status");
-const subtitleCard = document.querySelector("#subtitle-card");
-const subtitleError = document.querySelector("#subtitle-error");
-const segmentList = document.querySelector("#segment-list");
-const srtDownload = document.querySelector("#srt-download");
+const liveCaption = document.querySelector("#live-caption");
+const startButton = document.querySelector("#start-button");
+const pipelineStatus = document.querySelector("#pipeline-status");
+const pipelineError = document.querySelector("#pipeline-error");
+const pipelineSteps = document.querySelector("#pipeline-steps");
 
 const projectStatusLabels = {
-  ready: "待提取音频",
+  ready: "待开始",
   extracting: "正在提取音频",
   audio_ready: "音频已就绪",
-  transcribing: "正在语音转写",
+  transcribing: "正在转写",
   transcribed: "字幕已生成",
   failed: "处理失败"
-};
-const audioTaskStatusLabels = {
-  queued: "已排队，等待执行",
-  running: "正在后台提取",
-  succeeded: "提取完成",
-  failed: "提取失败，可重试"
-};
-const transcribeTaskStatusLabels = {
-  queued: "已排队，等待识别",
-  running: "正在识别语音",
-  succeeded: "识别完成",
-  failed: "识别失败，可重试"
 };
 
 let pollTimer = null;
 let requestInProgress = false;
-let renderedSegmentCount = -1;
-let lastProjectStatus = "";
+let redirected = false;
+let subtitleItems = [];
 
 function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -65,14 +45,6 @@ function formatDate(value) {
   }).format(date);
 }
 
-function formatTimecode(milliseconds) {
-  const total = Math.max(0, Math.round(milliseconds));
-  const minutes = Math.floor(total / 60000);
-  const seconds = Math.floor((total % 60000) / 1000);
-  const millis = total % 1000;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
-}
-
 function setText(selector, value) {
   document.querySelector(selector).textContent = value;
 }
@@ -87,13 +59,15 @@ function clearError(element) {
   element.classList.add("hidden");
 }
 
-function schedulePoll(project) {
-  if (pollTimer) window.clearTimeout(pollTimer);
-  const audioActive = project.latest_audio_task && ["queued", "running"].includes(project.latest_audio_task.status);
-  const transcribeActive = project.latest_transcription_task && ["queued", "running"].includes(project.latest_transcription_task.status);
-  if (project.status === "extracting" || project.status === "transcribing" || audioActive || transcribeActive) {
-    pollTimer = window.setTimeout(loadProject, 1500);
-  }
+function taskActive(task) {
+  return Boolean(task && ["queued", "running"].includes(task.status));
+}
+
+function renderStep(step, state) {
+  const item = pipelineSteps.querySelector(`[data-step="${step}"]`);
+  if (!item) return;
+  item.classList.toggle("done", state === "done");
+  item.classList.toggle("active", state === "active");
 }
 
 function renderProject(project) {
@@ -105,124 +79,67 @@ function renderProject(project) {
   setText("#video-resolution", `${project.width} × ${project.height}`);
   setText("#video-size", formatBytes(project.file_size));
   setText("#video-created", formatDate(project.created_at));
-
   if (!videoPlayer.getAttribute("src")) videoPlayer.src = project.video_url;
+
   const audioTask = project.latest_audio_task;
-  taskStatus.textContent = audioTask ? audioTaskStatusLabels[audioTask.status] || audioTask.status : "尚未创建任务";
-  taskStatus.title = audioTask ? `任务编号：${audioTask.id}` : "";
-
-  clearError(taskError);
-  if (project.error_message) showError(taskError, project.error_message);
-  const isExtracting = project.status === "extracting" || (audioTask && ["queued", "running"].includes(audioTask.status));
-  extractButton.disabled = Boolean(isExtracting);
-  extractButton.classList.toggle("hidden", project.has_audio);
-  extractButton.firstChild.textContent = project.status === "failed" ? "重新提取音频 " : isExtracting ? "正在提取… " : "提取音频 ";
-
-  audioCard.classList.toggle("hidden", !project.has_audio);
-  if (project.has_audio) {
-    if (audioPlayer.getAttribute("src") !== project.audio_url) audioPlayer.src = project.audio_url;
-    audioDownload.href = project.audio_download_url;
-  } else {
-    audioPlayer.removeAttribute("src");
-    audioPlayer.load();
-  }
-
   const transcribeTask = project.latest_transcription_task;
-  transcribeStatus.textContent = transcribeTask ? transcribeTaskStatusLabels[transcribeTask.status] || transcribeTask.status : "尚未创建任务";
-  transcribeStatus.title = transcribeTask ? `任务编号：${transcribeTask.id}` : "";
-  clearError(transcribeError);
-  if (transcribeTask && transcribeTask.status === "failed" && transcribeTask.error_message) {
-    showError(transcribeError, transcribeTask.error_message);
-  }
-  const isTranscribing = project.status === "transcribing" || (transcribeTask && ["queued", "running"].includes(transcribeTask.status));
-  const canTranscribe = project.has_audio && project.cloud_configured;
-  transcribeButton.disabled = Boolean(isTranscribing) || !canTranscribe;
-  transcribeButton.firstChild.textContent = !project.cloud_configured
-    ? "华为云未配置 "
-    : isTranscribing
-      ? "正在转写… "
-      : project.has_segments
-        ? "重新转写 "
-        : "开始转写 ";
-  transcribeButton.title = !project.cloud_configured
-    ? "请先在 .env 配置华为云 AK/SK、项目 ID 和 OBS 桶"
-    : !project.has_audio
-      ? "请先提取音频"
-      : "";
+  const extracting = project.status === "extracting" || taskActive(audioTask);
+  const transcribing = project.status === "transcribing" || taskActive(transcribeTask);
+  const failed = project.status === "failed"
+    || (audioTask && audioTask.status === "failed")
+    || (transcribeTask && transcribeTask.status === "failed");
+  const finished = project.status === "transcribed" || project.has_segments;
 
-  subtitleCard.classList.toggle("hidden", !project.has_segments);
-  srtDownload.href = project.subtitles_url;
-  const justFinishedTranscribing = project.status === "transcribed" && lastProjectStatus === "transcribing";
-  if (project.has_segments && (project.segment_count !== renderedSegmentCount || justFinishedTranscribing)) {
-    renderedSegmentCount = project.segment_count;
-    loadSegments();
+  clearError(pageError);
+  clearError(pipelineError);
+  if (project.error_message) showError(pipelineError, project.error_message);
+  if (transcribeTask && transcribeTask.status === "failed" && transcribeTask.error_message) {
+    showError(pipelineError, transcribeTask.error_message);
   }
-  lastProjectStatus = project.status;
+
+  startButton.disabled = Boolean(extracting || transcribing);
+  if (extracting) {
+    startButton.firstChild.textContent = "正在提取音频… ";
+    pipelineStatus.textContent = "正在提取音频，随后会自动开始识别与转写。";
+  } else if (transcribing) {
+    startButton.firstChild.textContent = "正在转写… ";
+    pipelineStatus.textContent = "正在识别声音与语音，请保持页面打开。";
+  } else if (failed) {
+    startButton.firstChild.textContent = "重新开始 ";
+    pipelineStatus.textContent = "上次处理未完成，可点击按钮重试。";
+  } else if (finished) {
+    startButton.firstChild.textContent = "进入字幕编辑器 ";
+    pipelineStatus.textContent = "字幕已生成。";
+  } else {
+    startButton.firstChild.textContent = "开始转写 ";
+    pipelineStatus.textContent = "准备就绪，点击一次即可完成全部处理。";
+  }
+
+  renderStep("audio", project.has_audio ? "done" : extracting ? "active" : "pending");
+  renderStep("events", project.has_events ? "done" : transcribing ? "active" : "pending");
+  renderStep("transcribe", finished ? "done" : transcribing ? "active" : "pending");
+
+  if (finished && project.editor_url && !redirected) {
+    redirected = true;
+    pipelineStatus.textContent = "字幕已生成，正在进入字幕编辑器…";
+    window.setTimeout(() => window.location.replace(project.editor_url), 450);
+    return;
+  }
+
   schedulePoll(project);
 }
 
-function renderSegments(segments) {
-  segmentList.replaceChildren();
-  segments.forEach((segment, index) => {
-    const row = document.createElement("div");
-    row.className = "segment-row";
-    const time = document.createElement("span");
-    time.className = "segment-time";
-    time.textContent = `${formatTimecode(segment.start_ms)} → ${formatTimecode(segment.end_ms)}`;
-    const input = document.createElement("textarea");
-    input.className = "segment-text";
-    input.value = segment.text;
-    input.rows = 1;
-    input.setAttribute("aria-label", `第 ${index + 1} 段字幕`);
-    const saveButton = document.createElement("button");
-    saveButton.type = "button";
-    saveButton.className = "secondary-button segment-save";
-    saveButton.textContent = "保存";
-    saveButton.addEventListener("click", () => saveSegment(segment.id, input, saveButton));
-    row.append(time, input, saveButton);
-    segmentList.append(row);
-  });
-}
-
-async function loadSegments() {
-  clearError(subtitleError);
-  try {
-    const response = await fetch(`/api/projects/${projectId}/segments`, { cache: "no-store" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || "字幕读取失败。");
-    renderSegments(result.items);
-  } catch (error) {
-    showError(subtitleError, `字幕读取失败：${error.message}`);
-  }
-}
-
-async function saveSegment(segmentId, input, button) {
-  const text = input.value.trim();
-  clearError(subtitleError);
-  if (!text) {
-    showError(subtitleError, "字幕文本不能为空。");
-    return;
-  }
-  button.disabled = true;
-  button.textContent = "保存中…";
-  try {
-    const response = await fetch(`/api/projects/${projectId}/segments/${segmentId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || "保存失败。");
-    input.value = result.text;
-    button.textContent = "已保存";
-    window.setTimeout(() => {
-      button.textContent = "保存";
-      button.disabled = false;
-    }, 1500);
-  } catch (error) {
-    showError(subtitleError, `保存失败：${error.message}`);
-    button.textContent = "保存";
-    button.disabled = false;
+function schedulePoll(project) {
+  if (pollTimer) window.clearTimeout(pollTimer);
+  const audioActive = taskActive(project.latest_audio_task);
+  const transcribeActive = taskActive(project.latest_transcription_task);
+  if (
+    project.status === "extracting"
+    || project.status === "transcribing"
+    || audioActive
+    || transcribeActive
+  ) {
+    pollTimer = window.setTimeout(loadProject, 1500);
   }
 }
 
@@ -233,7 +150,6 @@ async function loadProject() {
     const response = await fetch(`/api/projects/${projectId}`, { cache: "no-store" });
     const project = await response.json();
     if (!response.ok) throw new Error(project.detail || "项目读取失败。");
-    clearError(pageError);
     loading.classList.add("hidden");
     content.classList.remove("hidden");
     renderProject(project);
@@ -245,38 +161,60 @@ async function loadProject() {
   }
 }
 
-extractButton.addEventListener("click", async () => {
-  clearError(taskError);
-  extractButton.disabled = true;
-  extractButton.firstChild.textContent = "正在提交任务… ";
+async function loadSubtitleItems() {
   try {
-    const response = await fetch(`/api/projects/${projectId}/extract-audio`, { method: "POST" });
+    const response = await fetch(`/api/projects/${projectId}/subtitle-items`, { cache: "no-store" });
+    if (!response.ok) return;
+    const result = await response.json();
+    subtitleItems = result.items || [];
+  } catch (error) {
+    subtitleItems = [];
+  }
+}
+
+function updateLiveCaption() {
+  if (!subtitleItems.length) return;
+  const timeMs = videoPlayer.currentTime * 1000;
+  const active = subtitleItems.filter((item) => {
+    if (item.type === "event") {
+      return timeMs >= item.start_ms && timeMs <= Math.min(item.end_ms, item.start_ms + 4000);
+    }
+    return timeMs >= item.start_ms && timeMs <= item.end_ms;
+  });
+  if (!active.length) {
+    liveCaption.textContent = "";
+    liveCaption.classList.add("hidden");
+    return;
+  }
+  const parts = active.filter((item) => item.type === "speech").map((item) => item.text);
+  for (const item of active.filter((entry) => entry.type === "event")) {
+    if (!parts.some((part) => part.includes(item.text))) parts.push(item.text);
+  }
+  liveCaption.textContent = parts.join(" ");
+  liveCaption.classList.toggle("hidden", !parts.length);
+}
+
+startButton.addEventListener("click", async () => {
+  clearError(pipelineError);
+  if (startButton.textContent.includes("进入字幕编辑器")) {
+    const response = await fetch(`/api/projects/${projectId}`, { cache: "no-store" });
+    if (response.ok) {
+      const project = await response.json();
+      window.location.assign(project.editor_url);
+    }
+    return;
+  }
+  startButton.disabled = true;
+  startButton.firstChild.textContent = "正在提交任务… ";
+  try {
+    const response = await fetch(`/api/projects/${projectId}/start`, { method: "POST" });
     const project = await response.json();
     if (!response.ok) throw new Error(project.detail || "任务提交失败。");
     renderProject(project);
   } catch (error) {
-    showError(taskError, error.message);
-    extractButton.disabled = false;
-    extractButton.firstChild.textContent = "重新提取音频 ";
-  }
-});
-
-transcribeButton.addEventListener("click", async () => {
-  clearError(transcribeError);
-  if (!subtitleCard.classList.contains("hidden") && !window.confirm("重新转写会覆盖当前字幕，确定继续吗？")) {
-    return;
-  }
-  transcribeButton.disabled = true;
-  transcribeButton.firstChild.textContent = "正在提交任务… ";
-  try {
-    const response = await fetch(`/api/projects/${projectId}/transcribe`, { method: "POST" });
-    const project = await response.json();
-    if (!response.ok) throw new Error(project.detail || "转写任务提交失败。");
-    renderProject(project);
-  } catch (error) {
-    showError(transcribeError, error.message);
-    transcribeButton.disabled = false;
-    transcribeButton.firstChild.textContent = "开始转写 ";
+    showError(pipelineError, error.message);
+    startButton.disabled = false;
+    startButton.firstChild.textContent = "重新开始 ";
   }
 });
 
@@ -284,5 +222,33 @@ videoPlayer.addEventListener("error", () => {
   showError(videoError, "视频无法播放，文件可能不存在或浏览器不支持其编码。请重新上传有效的 MP4 视频。");
 });
 videoPlayer.addEventListener("loadedmetadata", () => clearError(videoError));
+videoPlayer.addEventListener("timeupdate", updateLiveCaption);
+videoPlayer.addEventListener("seeked", updateLiveCaption);
+videoPlayer.addEventListener("play", updateLiveCaption);
 
+loadSubtitleItems();
 loadProject();
+
+// 全屏作用于整个视频容器（视频 + 实时字幕），避免原生 video 全屏后字幕消失
+(function setupVideoFullscreen() {
+  const stage = document.querySelector(".video-stage");
+  const btn = document.querySelector("#video-fullscreen");
+  if (!stage || !btn) return;
+  const toggle = () => {
+    if (document.fullscreenElement === stage) {
+      document.exitFullscreen?.();
+    } else {
+      stage.requestFullscreen?.();
+    }
+  };
+  btn.addEventListener("click", event => {
+    event.stopPropagation();
+    toggle();
+  });
+  document.addEventListener("fullscreenchange", () => {
+    const active = document.fullscreenElement === stage;
+    btn.textContent = active ? "✕" : "⛶";
+    btn.title = active ? "退出全屏" : "全屏";
+    updateLiveCaption();
+  });
+})();
