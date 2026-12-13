@@ -360,7 +360,17 @@ def run_transcription(task_id: str, project_id: str) -> None:
         segments = cloud.transcribe_wav(audio_path, project_id)
         segments = transcript.refine_segments(segments, events)
         try:
-            segments = singing.enrich_segments(audio_path, segments, events)
+            singing_source = audio_path
+            video_name = project.get("video_filename")
+            if video_name and (VIDEO_DIR / video_name).is_file():
+                singing_source = VIDEO_DIR / video_name
+            segments = singing.enrich_segments(
+                singing_source,
+                segments,
+                events,
+                project_id=project_id,
+                original_filename=project.get("original_filename"),
+            )
         except Exception:
             logger.warning("歌声歌词识别整体失败，保留原字幕", exc_info=True)
         database.replace_segments(project_id, segments)

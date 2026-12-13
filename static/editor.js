@@ -214,7 +214,7 @@ function fillBulkControls(style) {
     const el = document.querySelector(id);
     if (el) el.value = value;
   };
-  setValue("#bulk-font-size", Math.round(Number(style.font_size || 35)));
+  setValue("#bulk-font-size", Math.round(Number(style.font_size || 26)));
   setValue("#bulk-font-family", style.font_family || "");
   setValue("#bulk-color", style.color || "#ffffff");
   setValue("#bulk-outline-color", style.outline_color || "#000000");
@@ -365,7 +365,7 @@ function renderInspector() {
   const cue = selectedCue();
   const style = cue ? effectiveStyle(cue) : (data.default_style || {});
   document.querySelector("#font-family").value = style.font_family || "Microsoft YaHei";
-  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 35));
+  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 26));
   document.querySelector("#text-color").value = style.color || "#FFFFFF";
   document.querySelector("#outline-color").value = style.outline_color || "#000000";
   document.querySelector("#outline-width").value = Number(style.outline_width || 0);
@@ -421,8 +421,8 @@ function createSubtitleBox(cue, selected) {
   box.style.top = `${rect.top + Number(style.y ?? 0.87) * rect.height}px`;
   const rawMaxWidth = Number(style.max_width || 0.8);
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, rawMaxWidth)) * rect.width}px`;
-  const scale = rect.width / rect.canvasWidth;
-  box.style.fontSize = `${Math.max(1, Number(style.font_size || 35) * scale)}px`;
+  const scale = rect.height / 480;
+  box.style.fontSize = `${Math.max(1, Number(style.font_size || 26) * scale)}px`;
   box.style.fontFamily = style.font_family || "Microsoft YaHei";
   box.style.color = style.color || "#fff";
   box.style.fontWeight = Number(style.bold || 0) ? "800" : "600";
@@ -469,7 +469,7 @@ function createEventLabel(cue, solo) {
       track.appendChild(span);
     }
     box.appendChild(track);
-    box.style.color = style.color || "#FFD166";
+    box.style.color = style.color || "#FFFFFF";
     applyMusicFrame(box);
   } else {
     box.textContent = cue.text;
@@ -478,8 +478,8 @@ function createEventLabel(cue, solo) {
   const y = Math.max(0.05, Number(style.y ?? 0.87) - 0.085);
   box.style.left = `${rect.left + x * rect.width}px`;
   box.style.top = `${rect.top + y * rect.height}px`;
-  const scale = rect.width / rect.canvasWidth;
-  const size = Math.max(1, Number(style.font_size || 35) * scale * 0.78);
+  const scale = rect.height / 480;
+  const size = Math.max(1, Number(style.font_size || 26) * scale * 0.78);
   box.style.fontSize = `${size}px`;
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, Number(style.max_width || 0.8))) * rect.width}px`;
   if (!cue.__sample) {
@@ -603,7 +603,7 @@ function startResize(event, cue) {
   event.stopPropagation();
   const startY = event.clientY;
   const style = effectiveStyle(cue);
-  const origin = Number(style.font_size || 35);
+  const origin = Number(style.font_size || 26);
   const move = moveEvent => {
     const value = Math.max(8, Math.min(200, origin + (moveEvent.clientY - startY) * 0.6));
     cue.style = Object.assign({}, cue.style || {}, { font_size: Math.round(value) });
@@ -1047,7 +1047,7 @@ async function init() {
     if (!projectResponse.ok) throw new Error(projectPayload.detail || "字幕工程读取失败");
     data = projectPayload.data;
     if (!data.default_style) data.default_style = {};
-    data.default_style.font_size = 35;
+    data.default_style.font_size = 26;
     themes = themePayload.items || {};
     document.querySelector("#theme-select").innerHTML = Object.entries(themes)
       .map(([key, theme]) => `<option value="${key}">${theme.label || key}</option>`).join("");
@@ -1428,7 +1428,7 @@ function bulkStyleFromControls() {
     return Number.isNaN(parsed) ? fallback : parsed;
   };
   const updates = {
-    font_size: clampValue(num("#bulk-font-size", 35), 8, 200),
+    font_size: clampValue(num("#bulk-font-size", 26), 8, 200),
     color: raw("#bulk-color"),
     outline_color: raw("#bulk-outline-color"),
     outline_width: clampValue(num("#bulk-outline-width", 0), 0, 20),
@@ -1499,7 +1499,7 @@ bulkEl("#bulk-apply-label-color").addEventListener("click", () => {
   bulkFinished(targets);
 });
 const bulkFieldMap = {
-  "#bulk-font-size": el => ({ font_size: clampValue(Number(el.value) || 35, 8, 200) }),
+  "#bulk-font-size": el => ({ font_size: clampValue(Number(el.value) || 26, 8, 200) }),
   "#bulk-font-family": el => (el.value.trim() ? { font_family: el.value.trim() } : {}),
   "#bulk-color": el => ({ color: el.value }),
   "#bulk-outline-color": el => ({ outline_color: el.value }),

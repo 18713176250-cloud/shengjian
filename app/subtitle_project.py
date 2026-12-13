@@ -13,6 +13,8 @@ from app.transcript import (
 )
 
 PROJECT_VERSION = 2
+# 字号基准：字号以 480 高画布为基准，实际字号按画布高度等比放大，保证不同分辨率视觉一致。
+FONT_BASE_HEIGHT = 480
 # 声音事件在画面上停留的时长；长事件在开始和结束各提示一次。
 EVENT_DISPLAY_MS = 4000
 EVENT_LONG_MS = 8000
@@ -22,7 +24,7 @@ THEMES: dict[str, dict[str, Any]] = {
         "label": "高对比影院",
         "default_style": {
             "font_family": "Microsoft YaHei",
-            "font_size": 35,
+            "font_size": 26,
             "color": "#FFFFFF",
             "outline_color": "#000000",
             "outline_width": 2.0,
@@ -67,7 +69,7 @@ THEMES: dict[str, dict[str, Any]] = {
         "label": "色盲友好",
         "default_style": {
             "font_family": "Microsoft YaHei",
-            "font_size": 35,
+            "font_size": 26,
             "color": "#FFFFFF",
             "outline_color": "#1A1A1A",
             "outline_width": 2.0,
@@ -410,9 +412,9 @@ def generate_ass(
                 or "Microsoft YaHei"
             )
             size = (
-                float(style.get("font_size", 35))
+                float(style.get("font_size", 26))
                 * canvas_height
-                / source_height
+                / FONT_BASE_HEIGHT
                 * font_scale
             )
             if is_event:

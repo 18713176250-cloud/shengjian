@@ -290,9 +290,9 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
   box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
   backdrop-filter: blur(6px);
 }
-.event-label.sound { border: 1px solid rgba(155, 231, 255, .45); }
-.event-label.music { color: #ffd166; border: 1px solid rgba(255, 209, 102, .45); }
-.event-label.singing { color: #d3b4ff; border: 1px solid rgba(211, 180, 255, .45); }
+.event-label.sound { border: 1px solid rgba(255, 255, 255, .45); }
+.event-label.music { color: #ffffff; border: 1px solid rgba(255, 255, 255, .45); }
+.event-label.singing { color: #ffffff; border: 1px solid rgba(255, 255, 255, .45); }
 .event-label.solo { padding: 8px 16px; font-size: 18px; }
 .event-label.music-notes { background: none; border: none; padding: 0; box-shadow: none; backdrop-filter: none; overflow: hidden; font-family: "Segoe UI Symbol", "Microsoft YaHei", sans-serif; letter-spacing: .04em; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18%, #000 82%, transparent 100%); mask-image: linear-gradient(to right, transparent 0, #000 18%, #000 82%, transparent 100%); }
 .event-label.music-notes .music-track { display: inline-flex; gap: .18em; white-space: nowrap; will-change: transform; }
