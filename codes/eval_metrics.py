@@ -391,9 +391,23 @@ def main() -> None:
     out_dir = Path(args.out)
 
     if args.cer:
-        report = {"CER评估": evaluate_cer(Path(args.cer))}
-        json_path, md_path = write_reports(report, out_dir)
-        print(f"CER 报告已生成：{md_path}")
+        cer = evaluate_cer(Path(args.cer))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        json_path = out_dir / "CER报告.json"
+        md_path = out_dir / "CER报告.md"
+        json_path.write_text(json.dumps(cer, ensure_ascii=False, indent=2), encoding="utf-8")
+        lines = ["# 字幕转写 CER 评估报告", "",
+                 f"- 平均 CER：**{cer['平均CER']:.1%}**（目标 ≤{cer['目标CER']:.0%}）"
+                 f" {'✅' if cer['达标'] else '❌'}", "",
+                 "| 序号 | 参考文本 | 识别文本 | CER |", "|------|---------|---------|-----|"]
+        for r in cer["明细"]:
+            lines.append(f"| {r['序号']} | {r['参考']} | {r['识别']} | {r['CER']:.1%} |")
+        md_path.write_text("\n".join(lines), encoding="utf-8")
+        print(f"\nCER 评估完成：")
+        print(f"  平均 CER {cer['平均CER']:.1%}（目标 ≤{cer['目标CER']:.0%}）"
+              f" {'✅ 达标' if cer['达标'] else '❌ 未达标'}")
+        print(f"  报告：{md_path}")
+        print(f"  JSON：{json_path}")
         return
 
     print("正在评估，可能需要数分钟…")

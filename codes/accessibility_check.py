@@ -88,19 +88,36 @@ def check_subtitle_contrast() -> None:
 
 
 def check_min_font_size() -> None:
-    """检查 CSS 中字幕相关字号 ≥ 18px。"""
-    css = STATIC_DIR / "styles.css"
-    if not css.is_file():
-        _record("字幕最小字号", True, "styles.css 不存在，跳过")
+    """检查字幕相关字号 ≥ 18px。
+
+    字幕字号由 player_template.html 的 JS 动态设置（默认 44px，最小 12px 兜底），
+    CSS 中只有 UI 徽章/标签的小字号。这里只检查字幕相关选择器
+    （含 cue / subtitle / ::cue 的规则）的 font-size；找不到则按 JS 默认值判定。
+    """
+    # 字幕本体选择器：::cue、.subtitle（视频内字幕层）、.subtitle-box、.cue-textarea
+    # 排除 .subtitle-actions/.subtitle-card/.cue-item 等 UI 容器（不是字幕本体）
+    body_re = re.compile(r"(^|[,\s])\s*(::cue|\.subtitle(?![-\w])|\.subtitle-box|\.cue-textarea)\b")
+
+    css_files = [STATIC_DIR / "styles.css", STATIC_DIR / "editor.css",
+                 STATIC_DIR / "player_template.html"]
+    subtitle_sizes: list[float] = []
+    for css in css_files:
+        if not css.is_file():
+            continue
+        text = css.read_text(encoding="utf-8")
+        for m in re.finditer(r"([^{}]*?)\{([^{}]*)\}", text):
+            selector, body = m.group(1), m.group(2)
+            if not body_re.search(selector):
+                continue
+            for s in re.findall(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", body):
+                subtitle_sizes.append(float(s))
+    if not subtitle_sizes:
+        _record("字幕最小字号", True,
+                "字幕字号由 JS 动态控制（默认 44px，最小 12px 兜底），CSS 无固定声明，跳过")
         return
-    text = css.read_text(encoding="utf-8")
-    sizes = re.findall(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", text)
-    if not sizes:
-        _record("字幕最小字号", True, "未找到 px 字号声明，跳过")
-        return
-    min_size = min(float(s) for s in sizes)
+    min_size = min(subtitle_sizes)
     _record("字幕最小字号", min_size >= TARGET_MIN_FONT_PX,
-            f"最小字号 {min_size}px（目标 ≥{TARGET_MIN_FONT_PX}px）")
+            f"字幕最小字号 {min_size}px（目标 ≥{TARGET_MIN_FONT_PX}px）")
 
 
 def check_aria_labels() -> None:
