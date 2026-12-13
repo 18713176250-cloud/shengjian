@@ -226,7 +226,7 @@ function renderInspector() {
   const cue = selectedCue();
   const style = cue ? effectiveStyle(cue) : (data.default_style || {});
   document.querySelector("#font-family").value = style.font_family || "Microsoft YaHei";
-  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 44));
+  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 20));
   document.querySelector("#text-color").value = style.color || "#FFFFFF";
   document.querySelector("#outline-color").value = style.outline_color || "#000000";
   document.querySelector("#outline-width").value = Number(style.outline_width || 0);
@@ -343,7 +343,7 @@ function createSubtitleBox(cue, selected) {
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, rawMaxWidth)) * 100}%`;
   const scale = (video.clientWidth || 1) / (data.canvas?.width || 1920);
   const fontBoost = selected ? 1.35 : 1.25;
-  box.style.fontSize = `${Math.max(selected ? 22 : 20, Number(style.font_size || 44) * scale * fontBoost)}px`;
+  box.style.fontSize = `${Math.max(selected ? 22 : 20, Number(style.font_size || 20) * scale * fontBoost)}px`;
   box.style.fontFamily = style.font_family || "Microsoft YaHei";
   box.style.color = style.color || "#fff";
   box.style.fontWeight = Number(style.bold || 0) ? "800" : "600";
@@ -383,7 +383,7 @@ function createEventLabel(cue, solo) {
   const y = solo ? Number(style.y || 0.87) : Math.max(0.06, Number(style.y || 0.87) - 0.09);
   box.style.top = `${y * 100}%`;
   const scale = (video.clientWidth || 1) / (data.canvas?.width || 1920);
-  const size = Math.max(14, Number(style.font_size || 44) * scale * (solo ? 1 : 0.78));
+  const size = Math.max(14, Number(style.font_size || 20) * scale * (solo ? 1 : 0.78));
   box.style.fontSize = `${size}px`;
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, Number(style.max_width || 0.8))) * 100}%`;
   if (!cue.__sample) {
@@ -494,7 +494,7 @@ function startResize(event, cue) {
   event.stopPropagation();
   const startY = event.clientY;
   const style = effectiveStyle(cue);
-  const origin = Number(style.font_size || 44);
+  const origin = Number(style.font_size || 20);
   const move = moveEvent => {
     const value = Math.max(8, Math.min(200, origin + (moveEvent.clientY - startY) * 0.6));
     cue.style = Object.assign({}, cue.style || {}, { font_size: Math.round(value) });
@@ -1235,7 +1235,7 @@ function bulkStyleFromControls() {
     return Number.isNaN(parsed) ? fallback : parsed;
   };
   const updates = {
-    font_size: clampValue(num("#bulk-font-size", 44), 8, 200),
+    font_size: clampValue(num("#bulk-font-size", 20), 8, 200),
     color: raw("#bulk-color"),
     outline_color: raw("#bulk-outline-color"),
     outline_width: clampValue(num("#bulk-outline-width", 0), 0, 20),
@@ -1326,11 +1326,11 @@ document.querySelector("#play-all").addEventListener("click", () => {
 });
 
 const STYLE_PRESETS = {
-  cinema: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, bold: 1 },
-  night: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFD166", outline_color: "#222222", outline_width: 3, background_color: "#000000", background_opacity: 0.35, bold: 1 },
-  a11y: { font_family: "Arial", font_size: 48, color: "#FFFFFF", outline_color: "#000000", outline_width: 6, background_color: "#000000", background_opacity: 0.65, bold: 1 },
-  warm: { font_family: "SimHei", font_size: 46, color: "#FF9F43", outline_color: "#000000", outline_width: 3, background_color: "#000000", background_opacity: 0.2, bold: 1 },
-  minimal: { font_family: "Noto Sans SC", font_size: 40, color: "#E7EEFB", outline_color: "#000000", outline_width: 0, background_color: "#000000", background_opacity: 0, bold: 0 },
+  cinema: { font_family: "Microsoft YaHei", font_size: 20, color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, bold: 1 },
+  night: { font_family: "Microsoft YaHei", font_size: 20, color: "#FFD166", outline_color: "#222222", outline_width: 3, background_color: "#000000", background_opacity: 0, bold: 1 },
+  a11y: { font_family: "Arial", font_size: 20, color: "#FFFFFF", outline_color: "#000000", outline_width: 6, background_color: "#000000", background_opacity: 0, bold: 1 },
+  warm: { font_family: "SimHei", font_size: 20, color: "#FF9F43", outline_color: "#000000", outline_width: 3, background_color: "#000000", background_opacity: 0, bold: 1 },
+  minimal: { font_family: "Noto Sans SC", font_size: 20, color: "#E7EEFB", outline_color: "#000000", outline_width: 0, background_color: "#000000", background_opacity: 0, bold: 0 },
 };
 function applyPresetStyle(preset, label) {
   if (!data || !preset) return;

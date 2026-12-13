@@ -751,29 +751,38 @@ def diarize_speakers(project_id: str) -> dict:
     data = get_or_build_subtitle_project(project_id)
     audio_path = AUDIO_DIR / audio_filename
 
+    def _match_speaker(cue: dict, subs: list[dict]) -> int | None:
+        """按 cue 中点找所属子段；落在间隙时取最近子段，保证不漏标。"""
+        if not subs:
+            return None
+        mid = (int(cue.get("start_ms", 0)) + int(cue.get("end_ms", 0))) / 2
+        for sub in subs:
+            if sub["start_ms"] <= mid < sub["end_ms"]:
+                return sub.get("speaker")
+        nearest = min(
+            subs,
+            key=lambda sub: min(abs(mid - sub["start_ms"]), abs(mid - sub["end_ms"])),
+        )
+        return nearest.get("speaker")
+
     segments = database.list_segments(project_id)
     if segments:
         seg_input = [
             {"id": s["id"], "start_ms": int(s["start_ms"]), "end_ms": int(s["end_ms"])}
             for s in segments
         ]
-        speakers, _ = speaker_diarize.diarize(audio_path, seg_input)
-        seg_speaker = {s["id"]: s.get("speaker") for s in seg_input}
+        speakers, sub_segs = speaker_diarize.diarize(audio_path, seg_input)
         for cue in data.get("cues", []):
-            sid = cue.get("source_id")
-            if sid in seg_speaker:
-                cue["speaker"] = seg_speaker[sid]
+            cue["speaker"] = _match_speaker(cue, sub_segs)
     else:
         cues_input = [
             {"id": cue.get("id"), "start_ms": int(cue["start_ms"]), "end_ms": int(cue["end_ms"])}
             for cue in data.get("cues", [])
             if cue.get("type") != "event"
         ]
-        speakers, _ = speaker_diarize.diarize(audio_path, cues_input)
-        cue_speaker = {c["id"]: c.get("speaker") for c in cues_input}
+        speakers, sub_segs = speaker_diarize.diarize(audio_path, cues_input)
         for cue in data.get("cues", []):
-            if cue.get("id") in cue_speaker:
-                cue["speaker"] = cue_speaker[cue["id"]]
+            cue["speaker"] = _match_speaker(cue, sub_segs)
 
     if speakers:
         data["speakers"] = speakers
