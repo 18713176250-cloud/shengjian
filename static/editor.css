@@ -68,20 +68,21 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
 .share-qr { display: grid; place-items: center; min-height: 180px; margin-bottom: 12px; }
 .share-qr svg { width: 180px; height: 180px; background: #fff; padding: 8px; border-radius: 10px; }
 .share-qr .share-hint { color: #9fb0cc; font-size: 12px; line-height: 1.6; }
-.bulk-panel summary { cursor: pointer; font-weight: 600; color: #dfe9f8; }
+.bulk-panel summary { cursor: pointer; font-weight: 700; color: #1f2a3d; font-size: 14px; }
 .bulk-panel {
   margin-top: 6px;
   padding: 12px 14px;
-  border: 1px solid rgba(80, 160, 255, .35);
+  border: 1px solid rgba(80, 160, 255, .45);
   border-radius: 12px;
-  background: rgba(80, 160, 255, .08);
+  background: rgba(80, 160, 255, .10);
 }
 .inspector { scrollbar-width: thin; }
 .inspector::-webkit-scrollbar { width: 8px; display: block; }
 .inspector::-webkit-scrollbar-thumb { background: rgba(120, 140, 170, .5); border-radius: 4px; }
 .bulk-row { display: flex; align-items: center; gap: 6px; margin: 7px 0; }
-.bulk-row > span { flex: 0 0 92px; color: #7f8ea8; font-size: 12px; }
+.bulk-row > span { flex: 0 0 92px; color: #334155; font-size: 13px; font-weight: 600; }
 .bulk-row .editor-input { min-width: 0; }
+.bulk-row .editor-input::placeholder { color: #64748b; opacity: 1; }
 .bulk-row .secondary-button { flex: 0 0 auto; min-height: 30px; padding: 0 10px; font-size: 12px; }
 .bulk-apply-all { width: 100%; min-height: 38px; margin-top: 8px; font-weight: 700; }
 .preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -378,7 +379,7 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
 .inspector-block:first-of-type { padding-top: 0; border-top: 0; }
 .inspector-block h3 { margin: 0 0 10px; color: #3a4a63; font-size: 13px; font-weight: 750; letter-spacing: .01em; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.form-grid label { display: grid; gap: 5px; color: #64748b; font-size: 12px; }
+.form-grid label { display: grid; gap: 5px; color: #334155; font-size: 13px; }
 .form-grid .check-row { display: flex; align-items: center; gap: 7px; }
 .slider-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 5px 10px; margin-top: 12px; color: #5a6a80; font-size: 12px; }
 .slider-row input { grid-column: 1 / -1; width: 100%; accent-color: var(--ed-blue); }
