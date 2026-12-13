@@ -296,7 +296,7 @@ FastAPI 接口文档位于 `http://127.0.0.1:8000/docs`。
 - **声音事件一直失败或返回 503**：确认 `storage/models/yamnet/<版本>/saved_model.pb` 与 `assets/yamnet_class_map.csv` 存在，或设置 `YAMNET_LOCAL_MODEL_DIR`。
 - **转写按钮禁用**：检查 `HUAWEICLOUD_ACCESS_KEY`、`HUAWEICLOUD_SECRET_KEY`、`HUAWEICLOUD_PROJECT_ID`、`OBS_BUCKET` 是否齐全。
 - **SIS 返回 403 / 上传失败**：确认 AK/SK 有 OBS 与 SIS 权限，桶为私有桶，区域与 `HUAWEICLOUD_REGION` 一致。
-- **SIS 返回 401 / not subscribe this service**：当前华为云账号尚未开通“语音交互服务 SIS”，请在控制台开通录音文件识别服务后重试。
+- **SIS 返回 401**：两种常见原因——(1) `not subscribe this service`：华为云账号尚未开通“语音交互服务 SIS”，请在控制台开通录音文件识别；(2) `SIS.0035 inner network client should use VPC endpoint`：部署在华为云 ECS（VPC 内）却用公网端点访问 SIS，被判定为内网来源而拒绝。让 SIS 走公网出口（见下方“部署”命令中的 `--add-host`），或开通 SIS 的 VPC 终端节点（VPCEP）。
 - **转写错字多**：优先配置热词表；其次补充 `TRANSCRIPT_CORRECTIONS`。模型无法保证 100% 准确，仍需人工校对。
 - **敲门/猫叫等未识别**：降低对应标签阈值或最短时长；系统合成铃声与真实环境录音的模型分数差异较大。
 - **唱歌段没有 ♪**：降低 `TRANSCRIPT_SINGING_OVERLAP_RATIO`，或通过 `YAMNET_LABEL_THRESHOLDS` 降低“唱歌”阈值。
@@ -316,7 +316,11 @@ docker build -t shengjian .
 
 # 2) 启动：挂载 storage 持久化项目/成品；传入 .env
 #    Windows PowerShell 用 ${PWD}；Linux/macOS 用 $(pwd)
+#    华为云 ECS 部署必须加 --add-host：VPC 内 DNS 会把 SIS 公网域名解析到内网接入点，导致 401(SIS.0035)；
+#    指向公网 IP 让 SIS 走公网出口（OBS 仍走内网）。IP 以公共 DNS 解析 sis-ext 的 A 记录为准：
+#    dig +short sis-ext.cn-north-4.myhuaweicloud.com   # 2026-12-13 为 119.3.251.87
 docker run -d --name shengjian -p 8000:8000 --env-file .env \
+  --add-host sis-ext.cn-north-4.myhuaweicloud.com:119.3.251.87 \
   -v "${PWD}/storage:/app/storage" \
   -v "${PWD}/evaluation:/app/evaluation" \
   shengjian

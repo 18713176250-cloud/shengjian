@@ -29,7 +29,7 @@ THEMES: dict[str, dict[str, Any]] = {
             "outline_color": "#000000",
             "outline_width": 2.0,
             "background_color": "#000000",
-            "background_opacity": 0.55,
+            "background_opacity": 0.0,
             "bold": 1,
             "align": "center",
             "x": 0.5,
