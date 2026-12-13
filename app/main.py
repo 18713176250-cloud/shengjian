@@ -907,8 +907,9 @@ def _share_base(request: Request) -> str:
     if PUBLIC_BASE_URL:
         return PUBLIC_BASE_URL
     host = request.url.hostname or "127.0.0.1"
-    if host in {"127.0.0.1", "localhost", "0.0.0.0", "::1"}:
-        host = _guess_lan_host()
+    # 用访问时的地址生成分享链接：本机访问就是 127.0.0.1，局域网访问就是对应 IP
+    if host in {"0.0.0.0", "::1"}:
+        host = "127.0.0.1"
     port = request.url.port or APP_PORT
     return f"http://{host}:{port}"
 

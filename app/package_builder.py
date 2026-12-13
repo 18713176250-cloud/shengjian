@@ -22,7 +22,8 @@ def build_package(
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(video_path, destination / "video.mp4")
+    video_name = "原片.mp4"
+    shutil.copy2(video_path, destination / video_name)
 
     payload = {
         "title": project.get("original_filename") or "声见放映包",
@@ -38,7 +39,7 @@ def build_package(
             "points": emotion.get("points") or [],
         },
         "chapters": chapters,
-        "video": "video.mp4",
+        "video": video_name,
     }
     template = (STATIC_DIR / "player_template.html").read_text(encoding="utf-8")
     encoded = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -48,5 +49,5 @@ def build_package(
     zip_path = PACKAGE_DIR / f"{project_id}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(destination / "index.html", "index.html")
-        archive.write(destination / "video.mp4", "video.mp4")
+        archive.write(destination / video_name, video_name)
     return zip_path, destination

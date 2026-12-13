@@ -14,5 +14,4 @@ tensorflow-hub==0.16.1
 # (enabled when SINGING_LYRICS_ENABLED=1). Large download, models fetched on first run:
 #   pip install demucs faster-whisper
 
-# Optional: share QR code (SVG only, no Pillow needed); falls back to link-only sharing
-#   pip install qrcode
+qrcode
