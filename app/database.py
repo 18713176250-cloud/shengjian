@@ -56,6 +56,7 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 started_at TEXT,
                 finished_at TEXT,
+                external_id TEXT,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             );
 
@@ -118,6 +119,11 @@ def init_db() -> None:
         }
         if "text" not in event_columns:
             connection.execute("ALTER TABLE audio_events ADD COLUMN text TEXT")
+        task_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(tasks)")
+        }
+        if "external_id" not in task_columns:
+            connection.execute("ALTER TABLE tasks ADD COLUMN external_id TEXT")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -230,6 +236,29 @@ def set_task_running(task_id: str) -> None:
             """,
             (timestamp, task_id),
         )
+
+
+def set_task_external_id(task_id: str, external_id: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tasks SET external_id = ? WHERE id = ?", (external_id, task_id)
+        )
+
+
+def list_resumable_transcriptions() -> list[dict[str, Any]]:
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, project_id, external_id
+            FROM tasks
+            WHERE task_type = 'transcribe'
+              AND status IN ('queued', 'running')
+              AND external_id IS NOT NULL
+              AND external_id <> ''
+            ORDER BY created_at
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def complete_audio_task(task_id: str, project_id: str, audio_filename: str) -> None:
@@ -531,10 +560,22 @@ def recover_interrupted_tasks() -> int:
     }
     with connect() as connection:
         interrupted = connection.execute(
-            "SELECT id, project_id, task_type FROM tasks WHERE status IN ('queued', 'running')"
+            "SELECT id, project_id, task_type, external_id FROM tasks WHERE status IN ('queued', 'running')"
         ).fetchall()
+        resumed = 0
         for task in interrupted:
             task_type = task["task_type"]
+            if task_type == "transcribe" and task["external_id"]:
+                connection.execute(
+                    """
+                    UPDATE tasks
+                    SET status = 'queued', error_message = NULL, finished_at = NULL
+                    WHERE id = ?
+                    """,
+                    (task["id"],),
+                )
+                resumed += 1
+                continue
             message = messages.get(task_type, "服务重启导致任务中断，请重新执行。")
             connection.execute(
                 """
@@ -562,7 +603,7 @@ def recover_interrupted_tasks() -> int:
                     """,
                     (message, timestamp, task["project_id"]),
                 )
-    return len(interrupted)
+    return len(interrupted) - resumed
 
 
 def get_subtitle_project(project_id: str) -> dict[str, Any] | None:

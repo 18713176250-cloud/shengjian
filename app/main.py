@@ -65,6 +65,13 @@ async def lifespan(_: FastAPI):
     interrupted = database.recover_interrupted_tasks()
     if interrupted:
         logger.warning("已将 %s 个中断任务标记为失败", interrupted)
+    resumable = database.list_resumable_transcriptions()
+    for item in resumable:
+        asyncio.create_task(
+            asyncio.to_thread(run_transcription, item["id"], item["project_id"])
+        )
+    if resumable:
+        logger.warning("恢复 %s 个 SIS 转写任务（续查，不重复提交）", len(resumable))
     logger.info("声见服务已启动，数据库初始化完成")
     yield
 
@@ -345,8 +352,15 @@ def run_transcription(task_id: str, project_id: str) -> None:
         database.fail_transcription(task_id, project_id, "音频尚未提取，请先提取音频。")
         return
     audio_path = AUDIO_DIR / audio_filename
+    existing_task = database.get_task(task_id) or {}
+    external_id = existing_task.get("external_id")
+    object_key = cloud.audio_object_key(project_id, audio_path.name)
     database.set_task_running(task_id)
-    logger.info("转写任务开始运行：%s", task_id)
+    logger.info(
+        "转写任务开始运行：%s（%s）",
+        task_id,
+        "续查 SIS 任务 " + str(external_id) if external_id else "新提交 SIS 任务",
+    )
     try:
         events = database.list_events(project_id)
         if not events:
@@ -357,7 +371,16 @@ def run_transcription(task_id: str, project_id: str) -> None:
             except audio_events.EventDetectionError as error:
                 logger.warning("转写前声音事件识别失败，继续转写：%s", error.message)
                 events = []
-        segments = cloud.transcribe_wav(audio_path, project_id)
+        if external_id:
+            segments = cloud.wait_transcription(external_id, object_key)
+        else:
+            segments = cloud.transcribe_wav(
+                audio_path,
+                project_id,
+                on_submitted=lambda job_id: database.set_task_external_id(
+                    task_id, job_id
+                ),
+            )
         segments = transcript.refine_segments(segments, events)
         try:
             singing_source = audio_path

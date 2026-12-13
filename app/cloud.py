@@ -1,6 +1,7 @@
 import logging
 import time
 from pathlib import Path
+from typing import Callable
 
 from obs import ObsClient
 
@@ -190,18 +191,48 @@ def _delete_object(object_key: str) -> None:
         client.close()
 
 
-def transcribe_wav(local_path: Path, project_id: str) -> list[dict]:
+def audio_object_key(project_id: str, filename: str) -> str:
+    return f"{OBS_OBJECT_PREFIX}/{project_id}/{filename}"
+
+
+def wait_transcription(job_id: str, object_key: str | None = None) -> list[dict]:
+    """续查已提交的 SIS 任务（服务重启后恢复用），不重复提交、不重复计费。"""
+    _ensure_configured()
+    client = _build_sis_client()
+    try:
+        segments = _wait_job(client, job_id)
+        logger.info("SIS 转写完成（续查）：%s，共 %s 段", job_id, len(segments))
+        return segments
+    except exceptions.ClientRequestException as error:
+        logger.error("SIS 客户端错误：%s %s", error.status_code, error.error_code)
+        raise _client_error(error) from None
+    except exceptions.ServerResponseException as error:
+        logger.error("SIS 服务端错误：%s", error.status_code)
+        raise CloudError(f"SIS 服务异常（{error.status_code}）：{error.error_msg}", 502) from None
+    finally:
+        if object_key:
+            _delete_object(object_key)
+
+
+def transcribe_wav(
+    local_path: Path,
+    project_id: str,
+    *,
+    on_submitted: Callable[[str], None] | None = None,
+) -> list[dict]:
     _ensure_configured()
     if not local_path.is_file():
         raise CloudError("音频文件不存在，请先提取音频。", 404)
 
-    object_key = f"{OBS_OBJECT_PREFIX}/{project_id}/{local_path.name}"
+    object_key = audio_object_key(project_id, local_path.name)
     logger.info("开始上传音频到 OBS：%s", object_key)
     data_url = _upload_and_sign(local_path, object_key)
 
     client = _build_sis_client()
     try:
         job_id = _submit_job(client, data_url)
+        if on_submitted:
+            on_submitted(job_id)
         logger.info("SIS 转写任务已提交：%s", job_id)
         segments = _wait_job(client, job_id)
         logger.info("SIS 转写完成：%s，共 %s 段", job_id, len(segments))

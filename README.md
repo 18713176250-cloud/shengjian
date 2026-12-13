@@ -307,3 +307,28 @@ FastAPI 接口文档位于 `http://127.0.0.1:8000/docs`。
 ## 后续方向
 
 说话人分离、字幕动画（卡拉 OK 逐字高亮）、多人协作校对、批量项目管理，以及基于词级置信度的自动纠错。
+
+## 部署（Docker，可复现）
+
+```bash
+# 1) 构建（模型不打进镜像，避免干净环境构建失败）
+docker build -t shengjian .
+
+# 2) 启动：挂载 storage 持久化项目/成品；传入 .env
+#    Windows PowerShell 用 ${PWD}；Linux/macOS 用 $(pwd)
+docker run -d --name shengjian -p 8000:8000 --env-file .env \
+  -v "${PWD}/storage:/app/storage" \
+  -v "${PWD}/evaluation:/app/evaluation" \
+  shengjian
+
+# 3) 首次运行前准备 YAMNet 模型（声音事件识别需要）
+docker exec shengjian python scripts/download_yamnet.py
+
+# 4) 打开 http://127.0.0.1:8000 ，访问 /api/health 确认 yamnet_available=true
+```
+
+- **数据持久化**：项目视频、音频、成片、歌词库都在 `/app/storage`，务必挂载卷；容器重建不丢。
+- **模型**：`storage/models/yamnet/v1/saved_model.pb`，用 `scripts/download_yamnet.py` 下载（走 HF 镜像），或手动放入。若 `hf-mirror.com` 不可达，可设置 `YAMNET_DOWNLOAD_URL` 指向可访问的 tar 包，或直接拷贝模型目录。
+- **歌词库**：`storage/lyrics/<视频文件名>.timed.json`（逐句时间+歌词），随 storage 卷保留。
+- **量化评测**：`python scripts/eval_report.py` 生成 `storage/evaluation/report.md/json`。
+- **RDS/Redis**：当前未接入（费用考虑），继续 SQLite + 进程内任务；`.env` 对应项留空即可。

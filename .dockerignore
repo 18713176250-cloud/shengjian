@@ -11,4 +11,5 @@ storage/renders/
 storage/packages/
 storage/emotion/
 storage/*.db
+storage/models/
 *.zip

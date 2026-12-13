@@ -71,6 +71,22 @@ SIS_TIMEOUT_SECONDS = int(env_value("SIS_TIMEOUT_SECONDS", default="900"))
 SIS_POLL_INTERVAL_SECONDS = float(env_value("SIS_POLL_INTERVAL_SECONDS", default="5"))
 SIS_MAX_QUERY_FAILURES = int(env_value("SIS_MAX_QUERY_FAILURES", default="5"))
 
+# RDS / DCS Redis（可选；留空则沿用 SQLite 与进程内后台任务）
+RDS_ENGINE = env_value("RDS_ENGINE", default="mysql").strip().lower()
+RDS_HOST = env_value("RDS_HOST", default="")
+RDS_PORT = int(env_value("RDS_PORT", default="3306") or "3306")
+RDS_DB = env_value("RDS_DB", default="shengjian")
+RDS_USER = env_value("RDS_USER", default="")
+RDS_PASSWORD = env_value("RDS_PASSWORD", default="")
+RDS_SSL = env_value("RDS_SSL", default="0").strip().lower() in {"1", "true", "yes", "on"}
+REDIS_HOST = env_value("REDIS_HOST", default="")
+REDIS_PORT = int(env_value("REDIS_PORT", default="6379") or "6379")
+REDIS_PASSWORD = env_value("REDIS_PASSWORD", default="")
+REDIS_DB = int(env_value("REDIS_DB", default="0") or "0")
+REDIS_SSL = env_value("REDIS_SSL", default="0").strip().lower() in {"1", "true", "yes", "on"}
+RDS_CONFIGURED = bool(RDS_HOST and RDS_USER and RDS_DB)
+REDIS_CONFIGURED = bool(REDIS_HOST)
+
 YAMNET_MODEL_HANDLE = env_value(
     "YAMNET_MODEL_HANDLE", default="https://tfhub.dev/google/yamnet/1"
 )
