@@ -994,7 +994,7 @@ def watch_project(project_id: str) -> HTMLResponse:
     template = (STATIC_DIR / "player_template.html").read_text(encoding="utf-8")
     encoded = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     html = template.replace("__SHENGJIAN_DATA__", encoded)
-    return HTMLResponse(html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
 
 
 @app.get("/api/projects/{project_id}/share")
