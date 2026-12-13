@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     TF_CPP_MIN_LOG_LEVEL=2 \
@@ -6,6 +6,10 @@ ENV PYTHONUNBUFFERED=1 \
     APP_PORT=8000 \
     APP_DATA_DIR=/app/storage \
     APP_MODEL_DIR=/app/storage/models
+
+# 国内构建使用华为云 Debian 镜像，避免 deb.debian.org 跨境过慢
+RUN sed -i 's|deb.debian.org|mirrors.huaweicloud.com|g' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
 
 # ffmpeg 用于音频提取与视频渲染；libgomp1 供 TensorFlow 使用
 RUN apt-get update \
