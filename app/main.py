@@ -21,6 +21,7 @@ from app import (
     emotion,
     package_builder,
     singing,
+    speaker_diarize,
     subtitle_project,
     transcript,
 )
@@ -750,6 +751,58 @@ def project_subtitle_items(project_id: str) -> dict:
 def get_subtitle_project(project_id: str) -> dict:
     get_project_or_404(project_id)
     return {"data": get_or_build_subtitle_project(project_id)}
+
+
+@app.post("/api/projects/{project_id}/diarize-speakers")
+def diarize_speakers(project_id: str) -> dict:
+    """基于基频/频谱特征自动预标注说话人（男女声/高低音接近 100%，相似声线可能合并）。"""
+    project = get_project_or_404(project_id)
+    audio_filename = project.get("audio_filename")
+    if not audio_filename or not (AUDIO_DIR / audio_filename).is_file():
+        raise HTTPException(status_code=409, detail="请先提取音频，再识别说话人。")
+    data = get_or_build_subtitle_project(project_id)
+    audio_path = AUDIO_DIR / audio_filename
+
+    def _match_speaker(cue: dict, subs: list[dict]) -> int | None:
+        """按 cue 中点找所属子段；落在间隙时取最近子段，保证不漏标。"""
+        if not subs:
+            return None
+        mid = (int(cue.get("start_ms", 0)) + int(cue.get("end_ms", 0))) / 2
+        for sub in subs:
+            if sub["start_ms"] <= mid < sub["end_ms"]:
+                return sub.get("speaker")
+        nearest = min(
+            subs,
+            key=lambda sub: min(abs(mid - sub["start_ms"]), abs(mid - sub["end_ms"])),
+        )
+        return nearest.get("speaker")
+
+    segments = database.list_segments(project_id)
+    if segments:
+        seg_input = [
+            {"id": s["id"], "start_ms": int(s["start_ms"]), "end_ms": int(s["end_ms"])}
+            for s in segments
+        ]
+        speakers, sub_segs = speaker_diarize.diarize(audio_path, seg_input)
+        for cue in data.get("cues", []):
+            cue["speaker"] = _match_speaker(cue, sub_segs)
+    else:
+        cues_input = [
+            {"id": cue.get("id"), "start_ms": int(cue["start_ms"]), "end_ms": int(cue["end_ms"])}
+            for cue in data.get("cues", [])
+            if cue.get("type") != "event"
+        ]
+        speakers, sub_segs = speaker_diarize.diarize(audio_path, cues_input)
+        for cue in data.get("cues", []):
+            cue["speaker"] = _match_speaker(cue, sub_segs)
+
+    if speakers:
+        data["speakers"] = speakers
+        if data.get("speaker_display") in (None, "off"):
+            data["speaker_display"] = "auto"
+    database.save_subtitle_project(project_id, data)
+    invalidate_rendered_video(project_id)
+    return {"data": data}
 
 
 @app.put("/api/projects/{project_id}/subtitle-project")

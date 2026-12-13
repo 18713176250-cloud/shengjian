@@ -1,0 +1,12 @@
+{
+  "说明": "字幕转写 CER 评估标注格式",
+  "格式": [
+    {
+      "reference": "人工标注的正确字幕文本",
+      "hypothesis": "SIS 识别输出的字幕文本"
+    }
+  ],
+  "用法": "python codes/eval_metrics.py tests/音频事件测试集 --cer tests/音频事件测试集/字幕CER标注.json",
+  "目标CER": 0.08,
+  "注意": "reference 和 hypothesis 都不要含时间戳，只放纯文本；空格和换行会被自动忽略"
+}

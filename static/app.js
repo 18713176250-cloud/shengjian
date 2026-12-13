@@ -227,4 +227,5 @@ async function loadHistory() {
   }
 }
 
-loadHistory();
+// 历史项目列表已隐藏（公网评委共享账号，避免看到他人项目）；评委上传后从响应拿项目 URL 访问。
+// loadHistory();
