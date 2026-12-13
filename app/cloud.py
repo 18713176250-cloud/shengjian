@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from app.config import (
     OBS_BUCKET,
     OBS_ENDPOINT,
     OBS_OBJECT_PREFIX,
+    OBS_PRESIGN_EXPIRE_SECONDS,
     SIS_MAX_QUERY_FAILURES,
     SIS_MODEL,
     SIS_POLL_INTERVAL_SECONDS,
@@ -28,6 +30,23 @@ from app.config import (
 )
 
 logger = logging.getLogger(__name__)
+
+_obs_client: ObsClient | None = None
+_obs_client_lock = threading.Lock()
+
+
+def get_obs_client() -> ObsClient:
+    """共享 ObsClient 单例：签名是本地计算，函数实例复用同一连接池更高效。"""
+    global _obs_client
+    if _obs_client is None:
+        with _obs_client_lock:
+            if _obs_client is None:
+                _obs_client = ObsClient(
+                    access_key_id=HUAWEI_AK,
+                    secret_access_key=HUAWEI_SK,
+                    server=f"https://{OBS_ENDPOINT}",
+                )
+    return _obs_client
 
 
 class CloudError(Exception):
@@ -64,34 +83,81 @@ def _client_error(error: exceptions.ClientRequestException) -> CloudError:
     )
 
 
-def _upload_and_sign(local_path: Path, object_key: str) -> str:
-    client = ObsClient(
-        access_key_id=HUAWEI_AK,
-        secret_access_key=HUAWEI_SK,
-        server=f"https://{OBS_ENDPOINT}",
+# ---------------------------------------------------------------------------
+# OBS 通用操作（预签名、上传、下载、删除）
+# ---------------------------------------------------------------------------
+
+def presign_put_url(object_key: str, content_type: str) -> str:
+    """生成 PUT 预签名 URL。
+
+    注意：Content-Type 必须同时出现在签名（headers 参数）与实际请求头中，
+    否则 OBS 服务端重建 canonical 串时会因 Content-Type 不一致而拒绝（403）。
+    """
+    _ensure_configured()
+    signed = get_obs_client().createSignedUrl(
+        method="PUT",
+        bucketName=OBS_BUCKET,
+        objectKey=object_key,
+        expires=OBS_PRESIGN_EXPIRE_SECONDS,
+        headers={"Content-Type": content_type},
     )
-    try:
-        response = client.putFile(
-            bucketName=OBS_BUCKET,
-            objectKey=object_key,
-            file_path=str(local_path),
-        )
-        if response.status == 403:
-            raise CloudError(
-                "OBS 拒绝访问：请确认桶属于当前账号、区域一致，且 AK/SK 具有对象上传与签名权限。",
-                502,
-            )
-        if response.status >= 300:
-            raise CloudError(f"音频上传 OBS 失败：{response.errorMessage}", 502)
-        signed = client.createSignedUrl(
-            method="GET",
-            bucketName=OBS_BUCKET,
-            objectKey=object_key,
-            expires=3600,
-        )
-        return signed.signedUrl
-    finally:
-        client.close()
+    if getattr(signed, "status", 200) >= 300 or not signed.signedUrl:
+        raise CloudError(f"生成上传预签名失败：{signed.errorMessage}", 502)
+    return signed.signedUrl
+
+
+def presign_get_url(object_key: str) -> str:
+    """生成 GET 预签名 URL，用于视频/音频播放重定向。"""
+    _ensure_configured()
+    signed = get_obs_client().createSignedUrl(
+        method="GET",
+        bucketName=OBS_BUCKET,
+        objectKey=object_key,
+        expires=OBS_PRESIGN_EXPIRE_SECONDS,
+    )
+    if getattr(signed, "status", 200) >= 300 or not signed.signedUrl:
+        raise CloudError(f"生成访问预签名失败：{signed.errorMessage}", 502)
+    return signed.signedUrl
+
+
+def upload_file(local_path: Path, object_key: str, content_type: str) -> None:
+    _ensure_configured()
+    response = get_obs_client().putFile(
+        bucketName=OBS_BUCKET,
+        objectKey=object_key,
+        file_path=str(local_path),
+        headers={"ContentType": content_type},
+    )
+    if response.status >= 300:
+        raise CloudError(f"文件上传 OBS 失败：{response.errorMessage}", 502)
+
+
+def download_object(object_key: str, destination: Path) -> Path:
+    """把 OBS 对象下载到本地路径（用于函数内临时处理）。"""
+    _ensure_configured()
+    response = get_obs_client().getObject(
+        bucketName=OBS_BUCKET,
+        objectKey=object_key,
+        downloadPath=str(destination),
+    )
+    if response.status >= 300:
+        raise CloudError(f"从 OBS 下载文件失败：{response.errorMessage}", 502)
+    return destination
+
+
+def delete_object(object_key: str) -> None:
+    _ensure_configured()
+    response = get_obs_client().deleteObject(
+        bucketName=OBS_BUCKET,
+        objectKey=object_key,
+    )
+    if response.status >= 300 and response.status != 404:
+        raise CloudError(f"删除 OBS 对象失败：{response.errorMessage}", 502)
+
+
+def _upload_and_sign(local_path: Path, object_key: str) -> str:
+    upload_file(local_path, object_key, "audio/wav")
+    return presign_get_url(object_key)
 
 
 def _build_sis_client() -> SisClient:

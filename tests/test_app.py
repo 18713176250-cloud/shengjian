@@ -72,6 +72,28 @@ class ApiFlowTests(unittest.TestCase):
                 if path.is_file():
                     path.unlink()
 
+    def test_demo_auth_protects_app_and_allows_configured_credentials(self):
+        with patch("app.main.APP_DEMO_USERNAME", "judge"), patch(
+            "app.main.APP_DEMO_PASSWORD", "demo-pass"
+        ):
+            unauthorized = self.client.get("/")
+            self.assertEqual(unauthorized.status_code, 401)
+            self.assertIn("Basic", unauthorized.headers["www-authenticate"])
+
+            authorized = self.client.get("/", auth=("judge", "demo-pass"))
+            self.assertEqual(authorized.status_code, 200)
+
+            health = self.client.get("/api/health")
+            self.assertEqual(health.status_code, 200)
+
+    def test_production_rejects_missing_or_short_demo_password(self):
+        with patch("app.main.APP_ENV", "production"), patch(
+            "app.main.APP_DEMO_USERNAME", "judge"
+        ), patch("app.main.APP_DEMO_PASSWORD", "short"):
+            with self.assertRaisesRegex(RuntimeError, "至少需要 16 个字符"):
+                with TestClient(main.app):
+                    pass
+
     @patch("app.main.probe_media", new_callable=AsyncMock)
     def test_upload_extract_play_download_and_persist(self, probe_mock):
         probe_mock.return_value = MediaInfo(12.5, 1280, 720)
@@ -185,6 +207,27 @@ class ApiFlowTests(unittest.TestCase):
         response = self.client.get(f"/api/projects/{uuid.uuid4()}")
         self.assertEqual(response.status_code, 404)
         self.assertIn("未找到该项目", response.json()["detail"])
+
+    def test_app_config_reports_local_upload_mode(self):
+        response = self.client.get("/api/config")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["upload_mode"], "local")
+        self.assertEqual(response.json()["max_duration_seconds"], 180)
+
+    def test_presign_rejected_when_obs_mode_disabled(self):
+        response = self.client.post(
+            "/api/uploads/presign", json={"filename": "demo.mp4"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("未启用", response.json()["detail"])
+
+    def test_confirm_rejected_when_obs_mode_disabled(self):
+        response = self.client.post(
+            "/api/uploads/confirm",
+            json={"object_key": "videos/1b0f6f1e-8fb1-4d2e-9db4-6b0d3e2f9d11.mp4", "original_filename": "demo.mp4"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("未启用", response.json()["detail"])
 
     def create_audio_ready_project(self):
         project = database.create_project(

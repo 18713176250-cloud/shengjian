@@ -139,7 +139,7 @@ function schedulePoll(project) {
     || audioActive
     || transcribeActive
   ) {
-    pollTimer = window.setTimeout(loadProject, 1500);
+    pollTimer = window.setTimeout(loadProject, 4000);
   }
 }
 
