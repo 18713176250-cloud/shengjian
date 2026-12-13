@@ -281,7 +281,7 @@ function renderMusicNotes(timeMs) {
     const style = mergedStyle(cue);
     const yBase = Math.max(0.05, Number(style.y || 0.87) - 0.085);
     const sizeBase = Math.max(14, Number(style.font_size || 26) * scale);
-    const color = style.color || '#ffd54a';
+    const color = '#FFFFFF';
     const base = Number(cue.start_ms);
     const kMin = Math.max(0, Math.ceil((timeMs - MUSIC_LIFE_MS - base) / MUSIC_PERIOD_MS));
     const kMax = Math.floor((timeMs - base) / MUSIC_PERIOD_MS);

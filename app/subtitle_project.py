@@ -444,7 +444,7 @@ def generate_ass(
                 energy_points = data.get("emotion_points") or []
                 style_name = f"Cue{style_index}"
                 style_lines.append(
-                    f"Style: {style_name},{music_font},{size},{primary},{primary},"
+                    f"Style: {style_name},{music_font},{size},{_ass_color('#FFFFFF')},{_ass_color('#FFFFFF')},"
                     f"{outline_color},{back_color},{bold},0,0,0,100,100,0,0,"
                     f"{border_style},{outline_width},0,{alignment},10,10,10,1"
                 )
