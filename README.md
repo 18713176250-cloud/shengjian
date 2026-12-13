@@ -335,4 +335,30 @@ docker exec shengjian python scripts/download_yamnet.py
 - **模型**：`storage/models/yamnet/v1/saved_model.pb`，用 `scripts/download_yamnet.py` 下载（走 HF 镜像），或手动放入。若 `hf-mirror.com` 不可达，可设置 `YAMNET_DOWNLOAD_URL` 指向可访问的 tar 包，或直接拷贝模型目录。
 - **歌词库**：`storage/lyrics/<视频文件名>.timed.json`（逐句时间+歌词），随 storage 卷保留。
 - **量化评测**：`python scripts/eval_report.py` 生成 `storage/evaluation/report.md/json`。
+
+## 部署到 AI 开发者空间（openEuler / arm64，非 Docker）
+
+> 适用于华为云 DevSpace 等 arm64 Linux 沙箱；本地开发仍按上文运行。
+
+arm64 上**不要**直接 `pip install -r requirements.txt`（其中 `tensorflow==2.21` 是通用版，会与 arm64 包混装导致 ABI 冲突，声音事件加载失败）。参考：
+
+```bash
+pip install tensorflow-aarch64 tensorflow-hub --no-deps   # 固定已跑通的 arm64 组合
+pip install "fastapi==0.115.6" "uvicorn[standard]==0.34.0" "python-multipart==0.0.20" \
+  "python-dotenv==1.0.1" "httpx==0.28.1" "huaweicloudsdkcore==3.1.224" \
+  "huaweicloudsdksis==3.1.224" "esdk-obs-python==3.26.6" "qrcode" "numpy==1.26.4"
+python scripts/download_yamnet.py
+```
+
+`.env`：Linux 下用 `FFMPEG_PATH=ffmpeg`、`FFPROBE_PATH=ffprobe`（不要用 Windows 的 `C:/...`）；SIS 端点由 SDK 按 region 解析，`SIS_ENDPOINT` 不生效、可留空。
+
+**SIS.0035 修复（易失）**：华为云内网环境会把 `sis-ext` 解析到内网接入点导致 401。启动服务前先执行（幂等、DoH 动态解析公网 IP、原地改写 `/etc/hosts`）：
+
+```bash
+sudo python scripts/fix_sis_hosts.py && python -m app.main
+```
+
+`/etc/hosts` 在 pod/容器重启后重置，需再次执行。
+
+**公网访问**：用平台隧道（如 DevBridge）把 `:8000` 暴露为公网地址，并把该地址写入 `.env` 的 `PUBLIC_BASE_URL`（否则分享链接/二维码指向错误）。隧道多为临时（如 72h），失效后重建并更新 `PUBLIC_BASE_URL` 再重启。
 - **RDS/Redis**：当前未接入（费用考虑），继续 SQLite + 进程内任务；`.env` 对应项留空即可。
