@@ -325,7 +325,7 @@ def build_subtitle_project(
             "fps": float(project.get("fps") or 30),
         },
         "default_style": dict(theme["default_style"]),
-        "kind_styles": {key: dict(value) for key, value in theme["kind_styles"].items()},
+        "kind_styles": {key: {k: v for k, v in value.items() if k != "color"} for key, value in theme["kind_styles"].items()},
         "emotion": {
             "visible": True,
             "color": "#2F80ED",
