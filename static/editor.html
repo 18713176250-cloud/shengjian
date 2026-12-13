@@ -239,6 +239,25 @@
       </section>
 
       <section class="inspector-block">
+        <h3>说话人</h3>
+        <div class="form-grid">
+          <label>此条说话人<select class="editor-input" id="speaker-select">
+            <option value="">未分配</option>
+          </select></label>
+          <label>显示说话人<select class="editor-input" id="speaker-display">
+            <option value="auto">自动（≥2人显示）</option>
+            <option value="on">始终显示</option>
+            <option value="off">始终不显示</option>
+          </select></label>
+        </div>
+        <div class="speaker-list" id="speaker-list"></div>
+        <div class="cue-actions">
+          <button class="secondary-button" id="speaker-diarize" type="button">自动识别说话人</button>
+          <button class="secondary-button" id="speaker-add" type="button">+ 添加</button>
+        </div>
+      </section>
+
+      <section class="inspector-block">
         <h3>自定义声效词典</h3>
         <div class="lexicon-form">
           <input class="editor-input" id="lexicon-label" placeholder="原标签，如 敲门声">
