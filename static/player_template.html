@@ -74,7 +74,7 @@ button:hover,.chip:hover{border-color:#a9b8cf}
 <main>
   <div>
     <div class="stage">
-      <video id="video" controls playsinline preload="metadata"></video>
+      <video id="video" controls controlsList="nofullscreen" playsinline preload="metadata"></video>
       <div id="musicNotes"></div>
       <div class="event-label" id="eventLabel"></div>
       <div class="subtitle" id="subtitle"></div>
@@ -535,15 +535,6 @@ timeline.addEventListener('click', event => {
 video.addEventListener('timeupdate', updatePlayhead);
 video.addEventListener('loadedmetadata', () => { updatePlayhead(); renderTimeline(); });
 window.addEventListener('resize', renderSubtitle);
-document.addEventListener('fullscreenchange', () => {
-  const stage = document.querySelector('.stage');
-  const el = document.fullscreenElement;
-  if (el && el.tagName === 'VIDEO' && stage && stage.requestFullscreen) {
-    document.exitFullscreen().then(() => stage.requestFullscreen()).catch(() => {});
-    return;
-  }
-  renderSubtitle();
-});
 const stageEl = document.querySelector('.stage');
 const fsBtn = document.getElementById('stageFullscreen');
 function toggleStageFullscreen() {
