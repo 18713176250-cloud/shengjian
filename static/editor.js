@@ -530,8 +530,16 @@ function createSubtitleBox(cue, selected) {
   const rawMaxWidth = Number(style.max_width || 0.8);
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, rawMaxWidth)) * rect.width}px`;
   const scale = rect.height / 480;
-  const fontBoost = selected ? 1.35 : 1.25;
-  box.style.fontSize = `${Math.max(selected ? 22 : 20, Number(style.font_size || 26) * scale * fontBoost)}px`;
+  const baseFont = Number(style.font_size || 26);
+  const isPortrait = rect.height > rect.width;
+  let fontSize;
+  if (isPortrait) {
+    fontSize = Math.max(10, baseFont * scale * 0.5);
+  } else {
+    const fontBoost = selected ? 1.35 : 1.25;
+    fontSize = Math.max(selected ? 22 : 20, baseFont * scale * fontBoost);
+  }
+  box.style.fontSize = `${fontSize}px`;
   box.style.fontFamily = style.font_family || "Microsoft YaHei";
   box.style.color = style.color || "#fff";
   box.style.fontWeight = Number(style.bold || 0) ? "800" : "600";
@@ -860,7 +868,7 @@ function updatePlayhead() {
 function renderEmotion() {
   if (!data) return;
   const config = data.emotion || {};
-  const visible = config.visible === true && emotionPoints.length > 0;
+  const visible = false;
   emotionWrap.classList.toggle("visible", visible);
   emotionWrap.classList.toggle("top", config.position === "top");
   emotionWrap.style.setProperty("--emotion-height", `${config.height || 60}px`);
@@ -943,7 +951,7 @@ function emotionMoodAt(value) {
 function renderEmotionOrb() {
   const orb = document.querySelector("#emotion-orb");
   if (!orb || !data) return;
-  const enabled = (data.emotion || {}).visible === true && emotionPoints.length > 0;
+  const enabled = false;
   orb.style.display = enabled ? "grid" : "none";
   if (!enabled) return;
   initOrbDial();

@@ -344,7 +344,8 @@ function renderTimeline() {
 }
 function renderEmotion() {
   const config = DATA.emotion || {};
-  if (!config.visible || !(config.points || []).length) { emotionBar.style.display = 'none'; return; }
+  emotionBar.style.display = 'none';
+  return;
   emotionBar.style.display = 'block';
   emotionBar.style.height = Math.max(20, Number(config.height || 60)) + 'px';
   emotionBar.classList.toggle('top', config.position === 'top');
@@ -428,7 +429,7 @@ function renderEmotionOrb() {
   const orb = document.getElementById('emotionOrb');
   if (!orb) return;
   const points = (DATA.emotion && DATA.emotion.points) || [];
-  const enabled = DATA.emotion && DATA.emotion.visible === true && points.length > 0;
+  const enabled = false;
   orb.style.display = enabled ? 'grid' : 'none';
   if (!enabled) return;
   initOrbDial();
