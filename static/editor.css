@@ -91,12 +91,14 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
   min-height: 32px;
   padding: 0 12px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, .2);
-  background: rgba(255, 255, 255, .08);
-  color: #e7eefb;
+  border: 1px solid #26324a;
+  background: #2f3b52;
+  color: #ffffff;
   font-size: 12px;
+  font-weight: 600;
 }
-.preset-btn:hover { background: rgba(255, 255, 255, .16); }
+.preset-btn:hover { background: #3d4c69; border-color: #3d4c69; }
+.preset-btn.active { background: #1358e8; border-color: #1358e8; }
 .pos-presets { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
 .pos-presets > span { flex: 0 0 40px; color: #7f8ea8; font-size: 12px; }
 .pos-presets .secondary-button { flex: 1; min-height: 30px; padding: 0 8px; font-size: 12px; }
