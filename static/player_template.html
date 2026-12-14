@@ -195,8 +195,15 @@ function hexToRgba(hex, opacity) {
 }
 function mergedStyle(cue) {
   const theme = (DATA.themes || {})[activeTheme] || {};
-  const style = Object.assign({}, theme.default_style || DATA.default_style || {});
-  Object.assign(style, (theme.kind_styles || DATA.kind_styles || {})[cue.kind] || {});
+  const isCurrent = activeTheme === (DATA.theme || 'cinema');
+  const defaultSrc = isCurrent
+    ? (DATA.default_style || theme.default_style || {})
+    : (theme.default_style || DATA.default_style || {});
+  const kindSrc = isCurrent
+    ? (DATA.kind_styles || theme.kind_styles || {})
+    : (theme.kind_styles || DATA.kind_styles || {});
+  const style = Object.assign({}, defaultSrc);
+  Object.assign(style, kindSrc[cue.kind] || {});
   Object.assign(style, cue.style || {});
   return style;
 }
@@ -220,6 +227,8 @@ function renderSubtitle() {
   const eventLabel = document.getElementById('eventLabel');
   const width = video.clientWidth || 1;
   const scale = (video.clientHeight || 1) / 480;
+  const canvasPortrait = Number((DATA.canvas || {}).height || 0) > Number((DATA.canvas || {}).width || 0);
+  const orientFactor = canvasPortrait ? (14 / 26) : 1;
 
   if (speech.length) {
     const style = mergedStyle(speech[0]);
@@ -243,7 +252,7 @@ function renderSubtitle() {
     subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';
     const rawMaxWidth = Number(style.max_width || 0.94);
     subtitle.style.maxWidth = Math.min(0.98, Math.max(0.94, rawMaxWidth)) * 100 + '%';
-    subtitle.style.fontSize = Math.max(12, Number(style.font_size || 26) * scale * fontScale) + 'px';
+    subtitle.style.fontSize = Math.max(12, Number(style.font_size || 26) * scale * fontScale * orientFactor) + 'px';
     subtitle.style.color = style.color || '#fff';
     subtitle.style.background = Number(style.background_opacity || 0) > 0
       ? hexToRgba(style.background_color || '#000', Number(style.background_opacity)) : 'transparent';
@@ -272,7 +281,7 @@ function renderSubtitle() {
   eventLabel.style.maxWidth = (Number(eventStyle.max_width || 0.9) * 100) + '%';
   eventLabel.style.fontSize = Math.max(
     12,
-    Number(eventStyle.font_size || 26) * scale * fontScale * (speech.length ? 0.78 : 1)
+    Number(eventStyle.font_size || 26) * scale * fontScale * (speech.length ? 0.78 : 1) * orientFactor
   ) + 'px';
   eventLabel.style.color = eventStyle.color || '#fff';
   eventLabel.style.background = hexToRgba(

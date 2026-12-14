@@ -484,7 +484,7 @@ def run_export_variant(task_id: str, project_id: str, variant: str) -> None:
         font_scale = 1.0
         include_kinds = None
         if variant == "vertical":
-            width, height, font_scale = 1080, 1920, 0.5
+            width, height, font_scale = 1080, 1920, 14 / 26
         elif variant == "subtitle_only":
             include_kinds = {"speech", "singing", "sound"}
         ass_path.write_text(

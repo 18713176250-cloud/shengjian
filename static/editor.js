@@ -118,6 +118,12 @@ function effectiveStyle(cue) {
   return style;
 }
 const SPEAKER_COLORS = ["#4FC3F7", "#FF8A65", "#81C784", "#BA68C8", "#FFD54F", "#F06292", "#A1887F", "#90A4AE"];
+const VERTICAL_FONT_FACTOR = 14 / 26;
+function isPortraitCanvas() {
+  const w = Number(data?.canvas?.width) || video.videoWidth || 1920;
+  const h = Number(data?.canvas?.height) || video.videoHeight || 1080;
+  return h > w;
+}
 function speakerShouldShow() {
   if (!data) return false;
   const mode = data.speaker_display || "auto";
@@ -444,7 +450,8 @@ function renderInspector() {
   const cue = selectedCue();
   const style = cue ? effectiveStyle(cue) : (data.default_style || {});
   document.querySelector("#font-family").value = style.font_family || "Microsoft YaHei";
-  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 26));
+  const sizeFactor = isPortraitCanvas() ? VERTICAL_FONT_FACTOR : 1;
+  document.querySelector("#font-size").value = Math.round(Number(style.font_size || 26) * sizeFactor);
   document.querySelector("#text-color").value = style.color || "#FFFFFF";
   document.querySelector("#outline-color").value = style.outline_color || "#000000";
   document.querySelector("#outline-width").value = Number(style.outline_width || 0);
@@ -534,7 +541,7 @@ function createSubtitleBox(cue, selected) {
   const isPortrait = rect.height > rect.width;
   let fontSize;
   if (isPortrait) {
-    fontSize = Math.max(10, baseFont * scale * 0.5);
+    fontSize = Math.max(10, baseFont * scale * VERTICAL_FONT_FACTOR);
   } else {
     const fontBoost = selected ? 1.35 : 1.25;
     fontSize = Math.max(selected ? 22 : 20, baseFont * scale * fontBoost);
@@ -1200,7 +1207,11 @@ function bindStyleInput(id, key, transform) {
   });
 }
 bindStyleInput("#font-family", "font_family");
-bindStyleInput("#font-size", "font_size", value => Number(value));
+document.querySelector("#font-size").addEventListener("input", event => {
+  const factor = isPortraitCanvas() ? VERTICAL_FONT_FACTOR : 1;
+  const actual = Math.round(Number(event.target.value) / factor);
+  styleValue("font_size", actual);
+});
 bindStyleInput("#text-color", "color");
 bindStyleInput("#outline-color", "outline_color");
 bindStyleInput("#outline-width", "outline_width", value => Number(value));
@@ -1245,7 +1256,16 @@ document.querySelector("#apply-theme").addEventListener("click", () => {
   data.theme = themeName;
   data.default_style = JSON.parse(JSON.stringify(theme.default_style));
   data.kind_styles = JSON.parse(JSON.stringify(theme.kind_styles || {}));
+  // 清掉每条字幕单独覆盖的样式键，让主题真正应用到全部字幕（只保留拖动位置 x/y）
+  for (const cue of data.cues || []) {
+    if (!cue.style) continue;
+    const keep = {};
+    if (cue.style.x !== undefined) keep.x = cue.style.x;
+    if (cue.style.y !== undefined) keep.y = cue.style.y;
+    cue.style = keep;
+  }
   markDirty();
+  renderCueList();
   renderInspector();
   renderPreview();
   renderTimeline();
