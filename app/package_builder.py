@@ -17,6 +17,7 @@ def build_package(
     emotion: dict[str, Any],
     chapters: list[dict[str, Any]],
     video_path: Path,
+    subtitle_video_path: Path | None = None,
 ) -> tuple[Path, Path]:
     destination = PACKAGE_DIR / project_id
     if destination.exists():
@@ -24,6 +25,12 @@ def build_package(
     destination.mkdir(parents=True, exist_ok=True)
     video_name = "原片.mp4"
     shutil.copy2(video_path, destination / video_name)
+
+    # 额外提供烧了字幕的成片（供直接播放/分享）
+    has_subtitle_video = False
+    if subtitle_video_path and Path(subtitle_video_path).is_file():
+        shutil.copy2(subtitle_video_path, destination / "声见成片.mp4")
+        has_subtitle_video = True
 
     payload = {
         "title": project.get("original_filename") or "声见放映包",
@@ -40,6 +47,7 @@ def build_package(
         },
         "chapters": chapters,
         "video": video_name,
+        "has_subtitle_video": has_subtitle_video,
     }
     template = (STATIC_DIR / "player_template.html").read_text(encoding="utf-8")
     encoded = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
@@ -50,4 +58,6 @@ def build_package(
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(destination / "index.html", "index.html")
         archive.write(destination / video_name, video_name)
+        if has_subtitle_video:
+            archive.write(destination / "声见成片.mp4", "声见成片.mp4")
     return zip_path, destination

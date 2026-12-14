@@ -471,8 +471,31 @@ def run_export_variant(task_id: str, project_id: str, variant: str) -> None:
             chapters = subtitle_project.build_chapters(
                 data, int(float(project["duration_seconds"]) * 1000)
             )
+            # 烧录字幕生成成片（供直接播放/分享，播放器仍用原片实时渲染可切主题）
+            subtitle_video_path = None
+            try:
+                ass_path.write_text(
+                    subtitle_project.generate_ass(data), encoding="utf-8"
+                )
+                subtitle_video_path = RENDER_DIR / f"{task_id}-subtitle.mp4"
+                burn_result = subprocess.run(
+                    [
+                        FFMPEG_PATH, "-y", "-i", str(video_path),
+                        "-vf", f"subtitles={ass_path.name}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+                        str(subtitle_video_path),
+                    ],
+                    cwd=str(RENDER_DIR), capture_output=True, text=True, timeout=900,
+                )
+                if burn_result.returncode != 0:
+                    logger.warning("放映包成片烧录失败，仅含原片：%s", burn_result.stderr.strip()[-400:])
+                    subtitle_video_path = None
+            except Exception:
+                logger.exception("放映包成片烧录异常")
+                subtitle_video_path = None
             package_builder.build_package(
-                project_id, project, data, curve, chapters, video_path
+                project_id, project, data, curve, chapters, video_path, subtitle_video_path
             )
             database.complete_render_task(task_id, project_id)
             logger.info("放映包任务成功：%s", task_id)

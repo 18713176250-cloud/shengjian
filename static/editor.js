@@ -1847,6 +1847,12 @@ init();
     toggle();
   });
   document.addEventListener("fullscreenchange", () => {
+    const el = document.fullscreenElement;
+    // 拦截 video 原生全屏 → 转 stage 全屏（字幕跟随显示）
+    if (el && el.tagName === "VIDEO" && stage && stage.requestFullscreen) {
+      document.exitFullscreen?.().then(() => stage.requestFullscreen?.()).catch(() => {});
+      return;
+    }
     const active = document.fullscreenElement === stage;
     btn.textContent = active ? "✕" : "⛶";
     btn.title = active ? "退出全屏" : "全屏";
