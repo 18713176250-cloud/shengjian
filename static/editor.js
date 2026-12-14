@@ -513,7 +513,17 @@ function createSubtitleBox(cue, selected) {
     box.textContent = cue.text;
   } else {
     const sp = speakerInfo(cue);
-    box.textContent = sp ? `${sp.label}：${wrapTwoLines(cue.text)}` : wrapTwoLines(cue.text);
+    const bodyText = wrapTwoLines(cue.text);
+    if (sp) {
+      const prefix = document.createElement("span");
+      prefix.className = "speaker-prefix";
+      prefix.style.color = sp.color;
+      prefix.textContent = `${sp.label}：`;
+      box.textContent = bodyText;
+      box.prepend(prefix);
+    } else {
+      box.textContent = bodyText;
+    }
   }
   box.style.left = `${rect.left + Number(style.x ?? 0.5) * rect.width}px`;
   box.style.top = `${rect.top + Number(style.y ?? 0.87) * rect.height}px`;
