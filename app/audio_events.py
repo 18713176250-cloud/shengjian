@@ -169,6 +169,24 @@ SOUND_LABELS: dict[str, tuple[str, str]] = {
     "Fireworks": ("烟花声", "sound"),
     # 交通补充
     "Engine starting": ("引擎启动声", "sound"),
+    # 视频场景补充：动作/悬疑/生活 Vlog 常见
+    "Gunshot, gunfire": ("枪声", "sound"),
+    "Cap gun": ("枪声", "sound"),
+    "Machine gun": ("机枪声", "sound"),
+    "Crying, sobbing": ("哭泣声", "sound"),
+    "Wail, moan": ("哀号声", "sound"),
+    "Sneeze": ("打喷嚏", "sound"),
+    "Sniff": ("吸鼻涕", "sound"),
+    "Hiccup": ("打嗝", "sound"),
+    "Vomiting": ("呕吐声", "sound"),
+    "Washing machine": ("洗衣机声", "sound"),
+    "Heartbeat": ("心跳声", "sound"),
+    "Pulse": ("脉搏声", "sound"),
+    "Dentist's drill": ("牙钻声", "sound"),
+    "Chewing": ("咀嚼声", "sound"),
+    "Gargling": ("漱口声", "sound"),
+    "Burping": ("打嗝", "sound"),
+    "Farting": ("放屁声", "sound"),
 }
 
 # 对不同声音标签单独设阈值：弱/易漏的声音略降阈值提高召回，明显声音维持 0.35。
@@ -215,6 +233,22 @@ SOUND_THRESHOLDS: dict[str, float] = {
     "电钻声": 0.32,
     "烟花声": 0.32,
     "引擎启动声": 0.32,
+    # 视频场景补充：弱/易漏声音降阈值提召回
+    "枪声": 0.32,
+    "机枪声": 0.32,
+    "哭泣声": 0.30,
+    "哀号声": 0.30,
+    "打喷嚏": 0.32,
+    "吸鼻涕": 0.30,
+    "打嗝": 0.30,
+    "呕吐声": 0.30,
+    "洗衣机声": 0.32,
+    "心跳声": 0.28,
+    "脉搏声": 0.28,
+    "牙钻声": 0.32,
+    "咀嚼声": 0.30,
+    "漱口声": 0.30,
+    "放屁声": 0.30,
 }
 
 # 所有需要测试的声音事件标签（由映射表去重生成，保证清单与实际支持一致）。

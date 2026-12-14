@@ -339,6 +339,10 @@ body.editor-body button, body.editor-body input, body.editor-body select, body.e
 
 .timeline-scroll { flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: hidden; cursor: grab; }
 .timeline-scroll.panning { cursor: grabbing; }
+.timeline-scroll::-webkit-scrollbar { height: 10px; }
+.timeline-scroll::-webkit-scrollbar-track { background: #e8edf5; border-radius: 5px; }
+.timeline-scroll::-webkit-scrollbar-thumb { background: #9aa8c0; border-radius: 5px; }
+.timeline-scroll::-webkit-scrollbar-thumb:hover { background: #6b7a99; }
 .timeline-canvas { position: relative; height: 180px; min-width: 100%; }
 .timeline-ruler { position: absolute; left: 0; right: 0; top: 0; height: 24px; border-bottom: 1px solid var(--ed-line); }
 .ruler-tick { position: absolute; top: 0; height: 100%; padding-left: 4px; border-left: 1px solid #e3e9f2; color: #7a879b; font-size: 10px; }

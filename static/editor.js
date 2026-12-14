@@ -475,6 +475,11 @@ function renderInspector() {
   }
   const speakerDisplay = document.querySelector("#speaker-display");
   if (speakerDisplay) speakerDisplay.value = data.speaker_display || "auto";
+  const bulkSpeaker = document.querySelector("#bulk-speaker");
+  if (bulkSpeaker) {
+    bulkSpeaker.innerHTML = '<option value="keep">保持</option><option value="none">清除</option>' +
+      (data.speakers || []).map(s => `<option value="${s.id}">${s.label || `说话人${s.id + 1}`}</option>`).join("");
+  }
   renderSpeakerList();
 }
 function styleValue(key, value) {
@@ -510,7 +515,8 @@ function createSubtitleBox(cue, selected) {
   const rawMaxWidth = Number(style.max_width || 0.8);
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, rawMaxWidth)) * rect.width}px`;
   const scale = rect.height / 480;
-  box.style.fontSize = `${Math.max(1, Number(style.font_size || 26) * scale)}px`;
+  const fontBoost = selected ? 1.35 : 1.25;
+  box.style.fontSize = `${Math.max(selected ? 22 : 20, Number(style.font_size || 26) * scale * fontBoost)}px`;
   box.style.fontFamily = style.font_family || "Microsoft YaHei";
   box.style.color = style.color || "#fff";
   box.style.fontWeight = Number(style.bold || 0) ? "800" : "600";
@@ -567,7 +573,7 @@ function createEventLabel(cue, solo) {
   box.style.left = `${rect.left + x * rect.width}px`;
   box.style.top = `${rect.top + y * rect.height}px`;
   const scale = rect.height / 480;
-  const size = Math.max(1, Number(style.font_size || 26) * scale * 0.78);
+  const size = Math.max(14, Number(style.font_size || 26) * scale * (solo ? 1 : 0.78));
   box.style.fontSize = `${size}px`;
   box.style.maxWidth = `${Math.min(1, Math.max(0.3, Number(style.max_width || 0.8))) * rect.width}px`;
   if (!cue.__sample) {
@@ -1539,6 +1545,7 @@ function applyBulkAll() {
   }
   const styleUpdates = bulkStyleFromControls();
   const visibility = bulkEl("#bulk-visibility").value;
+  const speakerVal = bulkEl("#bulk-speaker").value;
   const prefix = bulkEl("#bulk-text-prefix").value || "";
   const suffix = bulkEl("#bulk-text-suffix").value || "";
   const offset = Number(bulkEl("#bulk-time-offset").value) || 0;
@@ -1547,6 +1554,8 @@ function applyBulkAll() {
     cue.style = Object.assign({}, cue.style || {}, styleUpdates);
     if (visibility === "show") cue.visible = true;
     if (visibility === "hide") cue.visible = false;
+    if (speakerVal === "none") cue.speaker = null;
+    else if (speakerVal !== "keep") cue.speaker = Number(speakerVal);
     if (prefix || suffix) cue.text = `${prefix}${cue.text || ""}${suffix}`;
     if (offset || scale !== 1) {
       const start = Math.max(0, Math.round((cue.start_ms || 0) * scale + offset));
@@ -1643,11 +1652,11 @@ document.querySelector("#play-all").addEventListener("click", () => {
 });
 
 const STYLE_PRESETS = {
-  cinema: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, bold: 1 },
-  night: { font_family: "Microsoft YaHei", font_size: 44, color: "#FFD166", outline_color: "#222222", outline_width: 3, background_color: "#000000", background_opacity: 0.35, bold: 1 },
-  a11y: { font_family: "Arial", font_size: 48, color: "#FFFFFF", outline_color: "#000000", outline_width: 6, background_color: "#000000", background_opacity: 0.65, bold: 1 },
-  warm: { font_family: "SimHei", font_size: 46, color: "#FF9F43", outline_color: "#000000", outline_width: 3, background_color: "#000000", background_opacity: 0.2, bold: 1 },
-  minimal: { font_family: "Noto Sans SC", font_size: 40, color: "#E7EEFB", outline_color: "#000000", outline_width: 0, background_color: "#000000", background_opacity: 0, bold: 0 },
+  cinema: { font_family: "Microsoft YaHei", font_size: 24, color: "#FFFFFF", outline_color: "#000000", outline_width: 4, background_color: "#000000", background_opacity: 0, bold: 1 },
+  night: { font_family: "Microsoft YaHei", font_size: 24, color: "#FFD166", outline_color: "#222222", outline_width: 3, background_color: "#000000", background_opacity: 0, bold: 1 },
+  a11y: { font_family: "Arial", font_size: 32, color: "#FFFFFF", outline_color: "#000000", outline_width: 6, background_color: "#000000", background_opacity: 0.65, bold: 1 },
+  warm: { font_family: "SimHei", font_size: 26, color: "#FF9F43", outline_color: "#000000", outline_width: 3, background_color: "#000000", background_opacity: 0, bold: 1 },
+  minimal: { font_family: "Noto Sans SC", font_size: 20, color: "#E7EEFB", outline_color: "#000000", outline_width: 0, background_color: "#000000", background_opacity: 0, bold: 0 },
 };
 function applyPresetStyle(preset, label) {
   if (!data || !preset) return;
