@@ -509,7 +509,12 @@ function createSubtitleBox(cue, selected) {
   const rect = videoContentRect();
   const box = document.createElement("div");
   box.className = "subtitle-box" + (selected ? " selected" : "");
-  box.textContent = cue.type === "event" ? cue.text : wrapTwoLines(cue.text);
+  if (cue.type === "event") {
+    box.textContent = cue.text;
+  } else {
+    const sp = speakerInfo(cue);
+    box.textContent = sp ? `${sp.label}：${wrapTwoLines(cue.text)}` : wrapTwoLines(cue.text);
+  }
   box.style.left = `${rect.left + Number(style.x ?? 0.5) * rect.width}px`;
   box.style.top = `${rect.top + Number(style.y ?? 0.87) * rect.height}px`;
   const rawMaxWidth = Number(style.max_width || 0.8);
@@ -845,7 +850,7 @@ function updatePlayhead() {
 function renderEmotion() {
   if (!data) return;
   const config = data.emotion || {};
-  const visible = config.visible !== false && emotionPoints.length > 0;
+  const visible = config.visible === true && emotionPoints.length > 0;
   emotionWrap.classList.toggle("visible", visible);
   emotionWrap.classList.toggle("top", config.position === "top");
   emotionWrap.style.setProperty("--emotion-height", `${config.height || 60}px`);
@@ -928,7 +933,7 @@ function emotionMoodAt(value) {
 function renderEmotionOrb() {
   const orb = document.querySelector("#emotion-orb");
   if (!orb || !data) return;
-  const enabled = (data.emotion || {}).visible !== false && emotionPoints.length > 0;
+  const enabled = (data.emotion || {}).visible === true && emotionPoints.length > 0;
   orb.style.display = enabled ? "grid" : "none";
   if (!enabled) return;
   initOrbDial();
@@ -1154,7 +1159,7 @@ async function init() {
     await loadLexicon();
     await loadChapters();
     const emotionConfig = data.emotion || {};
-    document.querySelector("#emotion-visible").checked = emotionConfig.visible !== false;
+    document.querySelector("#emotion-visible").checked = emotionConfig.visible === true;
     document.querySelector("#emotion-color").value = emotionConfig.color || "#2F80ED";
     document.querySelector("#emotion-height").value = emotionConfig.height || 60;
     document.querySelector("#emotion-position").value = emotionConfig.position || "bottom";

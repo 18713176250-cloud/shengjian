@@ -220,7 +220,10 @@ function renderSubtitle() {
 
   if (speech.length) {
     const style = mergedStyle(speech[0]);
-    subtitle.textContent = wrapTwoLines(speech.map(cue => cue.text).join(' '));
+    const spLabels = speech.map(cue => { const s = (DATA.speakers||[]).find(x => x.id === cue.speaker); return s ? (s.label || `说话人${cue.speaker+1}`) : null; });
+    const spUnique = [...new Set(spLabels.filter(Boolean))];
+    const spPrefix = (DATA.speaker_display || 'auto') !== 'off' && spUnique.length >= 1 ? spUnique[0] + '：' : '';
+    subtitle.textContent = spPrefix + wrapTwoLines(speech.map(cue => cue.text).join(' '));
     subtitle.style.display = 'block';
     subtitle.style.left = (Number(style.x || 0.5) * 100) + '%';
     subtitle.style.top = (Number(style.y || 0.87) * 100) + '%';
@@ -414,7 +417,7 @@ function renderEmotionOrb() {
   const orb = document.getElementById('emotionOrb');
   if (!orb) return;
   const points = (DATA.emotion && DATA.emotion.points) || [];
-  const enabled = DATA.emotion && DATA.emotion.visible !== false && points.length > 0;
+  const enabled = DATA.emotion && DATA.emotion.visible === true && points.length > 0;
   orb.style.display = enabled ? 'grid' : 'none';
   if (!enabled) return;
   initOrbDial();
