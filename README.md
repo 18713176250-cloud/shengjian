@@ -336,6 +336,21 @@ docker exec shengjian python scripts/download_yamnet.py
 - **歌词库**：`storage/lyrics/<视频文件名>.timed.json`（逐句时间+歌词），随 storage 卷保留。
 - **量化评测**：`python scripts/eval_report.py` 生成 `storage/evaluation/report.md/json`。
 
+## 从零一键部署（干净机器，Linux）
+
+满足"提交前在一台干净的机器上从零部署一遍，验证可复现"。一条 `setup.sh` 装环境，一条 `run.sh` 启动：
+
+```bash
+git clone https://github.com/18713176250-cloud/shengjian.git
+cd shengjian
+bash scripts/setup.sh   # 装 ffmpeg/中文字体 + Python 依赖(arm64 自动用 tensorflow-aarch64) + 下 YAMNet 模型 + 生成 .env
+# 编辑 .env 填华为云凭证（AK/SK、PROJECT_ID、OBS_BUCKET）
+bash scripts/run.sh     # 修 SIS hosts + 启动；访问 http://127.0.0.1:8000
+```
+
+- `setup.sh` 自动识别 `dnf/apt` 与 `arm64/x86_64`：**arm64 用 `tensorflow-aarch64` 安全组合（全程 `--no-deps`）**，x86_64 走 `requirements.txt`。
+- 完成后 `curl localhost:8000/api/health` 应返回 `status:ok` 且 `yamnet_available:true`。
+
 ## 部署到 AI 开发者空间（openEuler / arm64，非 Docker）
 
 > 适用于华为云 DevSpace 等 arm64 Linux 沙箱；本地开发仍按上文运行。
